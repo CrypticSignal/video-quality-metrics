@@ -97,7 +97,6 @@ def write_report(
     notes: list[str],
     mean_vmaf_graph: str | None,
     decimal_places: int,
-    bitrate_vmaf_graph: str | None = None,
 ) -> None:
     """Write the HTML report. Graphs are PNG data URIs, so the report is a single file."""
     columns = get_columns(first_column, metrics, decimal_places)
@@ -113,11 +112,6 @@ def write_report(
     if mean_vmaf_graph:
         sections.append(
             f'<h2>Mean VMAF</h2>\n<img class="summary-graph" src="{mean_vmaf_graph}" alt="Mean VMAF">'
-        )
-    if bitrate_vmaf_graph:
-        sections.append(
-            "<h2>Bitrate vs Mean VMAF</h2>\n"
-            f'<img class="summary-graph" src="{bitrate_vmaf_graph}" alt="Video Bitrate vs Mean VMAF">'
         )
     transcodes = [row for row in rows if row.is_transcode]
     transcodes_with_graphs = [row for row in transcodes if row.per_frame_graphs]

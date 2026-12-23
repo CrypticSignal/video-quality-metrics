@@ -17,7 +17,7 @@ from ffmpeg_tasks import (
     transcode,
     vmaf_model_path,
 )
-from graphs import plot_bitrate_vs_vmaf_graph, plot_mean_vmaf_graph, plot_per_frame_graph
+from graphs import plot_mean_vmaf_graph, plot_per_frame_graph
 from metrics import enabled_metrics, harmonic_mean_score, percentile, read_per_frame_scores
 from reference_video import create_overview_video, cut_video
 from report import write_report
@@ -596,9 +596,7 @@ def process_video(
     title = f"Video Quality Metrics: {filename}"
     report_path = output_folder / "report.html"
 
-    def write_results(
-        mean_vmaf_graph: str | None = None, bitrate_vmaf_graph: str | None = None
-    ) -> None:
+    def write_results(mean_vmaf_graph: str | None = None) -> None:
         write_report(
             report_path,
             title,
@@ -608,7 +606,6 @@ def process_video(
             get_notes(filename, rows, hdr_format, args),
             mean_vmaf_graph,
             args.decimal_places,
-            bitrate_vmaf_graph=bitrate_vmaf_graph,
         )
 
     reference_resolution = get_resolution(reference_video, args.video_filters, info=reference_info)
@@ -658,8 +655,7 @@ def process_video(
         [row.mean_scores["VMAF"] for row in transcodes],
         args.decimal_places,
     )
-    bitrate_vmaf_graph = plot_bitrate_vs_vmaf_graph(rows, args.decimal_places)
-    write_results(mean_vmaf_graph, bitrate_vmaf_graph)
+    write_results(mean_vmaf_graph)
 
     notes = get_notes(filename, rows, hdr_format, args)
     if args.csv:
