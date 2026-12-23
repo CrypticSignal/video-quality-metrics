@@ -59,3 +59,16 @@ Layout mode comparison (10 plots × 10,000 frames):
 | Saving `vqm_settings` (50,000 frames / 4.4 MB JSON) | 796.86 ms (rewrite full JSON) | **0.28 ms** (sidecar `vqm_settings.json`) | ~2,800× |
 
 *(On multi-gigabyte movies, skipping the full-file packet scan for the unused original video in `-t`/Overview Mode saves tens of seconds, and avoiding rewriting a 50–100+ MB `per_frame_metrics.json` saves several seconds per comparison.)*
+
+## 5. `libvmaf` Feature Flags (`benchmark_libvmaf_metrics.py`)
+
+Input: full `ForBiggerFun.mp4` (1280×720, 60s) compared against a single `libx264` (`-preset veryfast -crf 23`) transcode, with `n_subsample=1` and `n_threads=4` (FFmpeg master with `libvmaf`).
+
+| Configuration | Wall Time | Speedup | Time Saved |
+| --- | ---: | ---: | ---: |
+| `VMAF + PSNR + SSIM` (default) | 28.825s | 1.00× | 0.0% |
+| `VMAF + SSIM` (`--disable-psnr`) | 26.237s | 1.10× | 9.0% |
+| `VMAF + PSNR` (`--disable-ssim`) | 17.517s | 1.65× | 39.2% |
+| **`VMAF` only (`--disable-psnr --disable-ssim`)** | **16.987s** | **1.70×** | **41.1%** |
+
+**Takeaway:** Disabling SSIM (`--disable-ssim`) accounts for the vast majority of the speedup (**1.65× faster**, saving **39.2%** of `libvmaf` wall time), while also disabling PSNR (`--disable-psnr`) brings total speedup to **1.70×** (**41.1%** saved).
