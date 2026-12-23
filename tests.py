@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from argparse import Namespace
 from pathlib import Path
+from unittest.mock import patch
 
 from ffmpeg_tasks import build_quality_metrics_command, build_transcode_command
 from main import (
@@ -25,7 +26,11 @@ from main import (
     settings_path_for,
 )
 from metrics import harmonic_mean_score, percentile
-from reference_video import create_overview_video, overview_codec_options
+from reference_video import (
+    create_overview_video,
+    estimate_overview_size_bytes,
+    overview_codec_options,
+)
 from results import (
     ResultRow,
     describe_bitrate_sources,
@@ -380,6 +385,44 @@ class TestVideoInfoAndCommands(unittest.TestCase):
         }
         self.assertIn("ffv1", overview_codec_options(full_range))
 
+    def test_overview_disk_space_estimation_and_fallback(self):
+        """Tight free disk space switches Overview Mode from UtVideo to FFV1."""
+        sdr_1080p = {
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "pix_fmt": "yuv420p",
+                    "width": 1920,
+                    "height": 1080,
+                    "avg_frame_rate": "24/1",
+                    "color_space": "bt709",
+                }
+            ]
+        }
+        # 1920 * 1080 * 1.5 * 24 * 60s = 4,478,976,000 raw bytes; UtVideo ~50% = 2,239,488,000 B.
+        utvideo_est = estimate_overview_size_bytes(sdr_1080p, 60.0, "utvideo")
+        ffv1_est = estimate_overview_size_bytes(sdr_1080p, 60.0, "ffv1")
+        self.assertEqual(utvideo_est, 2_239_488_000)
+        self.assertEqual(ffv1_est, 1_119_744_000)
+
+        # Peak UtVideo is 2x estimate; threshold is 50% of free space -> needs 4x estimate free.
+        self.assertEqual(
+            overview_codec_options(
+                sdr_1080p, overview_seconds=60.0, free_disk_bytes=utvideo_est * 4
+            ),
+            ["-c:V", "utvideo"],
+        )
+        self.assertIn(
+            "ffv1",
+            overview_codec_options(
+                sdr_1080p, overview_seconds=60.0, free_disk_bytes=utvideo_est * 4 - 1
+            ),
+        )
+
+        # Invalid dimensions or non-positive duration return None without crashing.
+        self.assertIsNone(estimate_overview_size_bytes({"streams": []}, 10.0, "utvideo"))
+        self.assertIsNone(estimate_overview_size_bytes(sdr_1080p, 0.0, "utvideo"))
+
 
 class TestMetricsStats(unittest.TestCase):
     """Percentile and harmonic mean helpers."""
@@ -638,6 +681,24 @@ class TestOverviewCreation(unittest.TestCase):
             self.assertIsNotNone(stream)
             self.assertEqual(stream["codec_name"], "utvideo")
             self.assertGreater(float(ov_info["format"]["duration"]), 2.5)
+
+    def test_create_overview_video_falls_back_to_ffv1_when_disk_space_is_tight(self):
+        """create_overview_video uses FFV1 when available disk space is tight for UtVideo."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            info = probe(VIDEO)
+            with patch(
+                "reference_video.shutil.disk_usage",
+                return_value=Namespace(free=100_000_000),
+            ):
+                overview = create_overview_video(
+                    str(VIDEO), out_dir, interval=20, clip_length=1, info=info
+                )
+            self.assertTrue(overview.exists())
+            ov_info = probe(overview)
+            stream = get_video_stream(ov_info)
+            self.assertIsNotNone(stream)
+            self.assertEqual(stream["codec_name"], "ffv1")
 
 
 class TestArgumentErrors(unittest.TestCase):

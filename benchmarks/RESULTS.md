@@ -20,7 +20,8 @@ Input: full `ForBiggerFun.mp4` (60s, 1,440 frames, 12.92 MB). Every codec was ve
 **Takeaway:** `utvideo` is **3.6× faster to encode** and **5.6× faster to decode** than `ffv1 -level 3`
 (important because `Overview_Video.mkv` is decoded twice per comparison: once during transcoding and
 once during `libvmaf`). VQM uses `utvideo` for standard 8-bit SDR pixel formats and falls back to
-`ffv1 -level 3 -coder 0 -slices 16` for 10-bit/12-bit, HDR, full-range, or odd-dimension inputs.
+`ffv1 -level 3 -coder 0 -slices 16` for 10-bit/12-bit, HDR, full-range, odd-dimension inputs, or
+when free disk space is tight.
 
 ## 2. Overview Mode Parallel Clip Extraction (`benchmark_overview_parallel.py`)
 
