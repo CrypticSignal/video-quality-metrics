@@ -29,7 +29,7 @@ class ResultRow:
     vmaf_low: float | None = None  # 1st percentile VMAF score.
     vmaf_min: float | None = None  # Minimum per-frame VMAF score.
     vmaf_harmonic: float | None = None  # Harmonic mean VMAF score.
-    reference_size: int | None = None  # Size of the reference video in bytes, for % display.
+    reference_size: int | None = None  # Size of the reference video in bytes, for JSON size_ratio.
 
     @property
     def is_transcode(self) -> bool:
@@ -50,12 +50,6 @@ class Column:
 def get_columns(first_column: str, metrics: list[str], decimal_places: int) -> list[Column]:
     def number(value: float | None) -> str:
         return "-" if value is None else f"{value:.{decimal_places}f}"
-
-    def size_text(row: ResultRow) -> str:
-        formatted = format_si(row.size, "B", decimal_places)
-        if row.is_transcode and row.reference_size:
-            return f"{formatted} ({row.size / row.reference_size:.1%})"
-        return formatted
 
     def metric_column(metric: str) -> Column:
         return Column(
@@ -88,7 +82,7 @@ def get_columns(first_column: str, metrics: list[str], decimal_places: int) -> l
         Column(
             "Size",
             lambda row: row.size,
-            size_text,
+            lambda row: format_si(row.size, "B", decimal_places),
         ),
         Column(
             "Video Bitrate",

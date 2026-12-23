@@ -43,18 +43,54 @@ def main() -> None:
     parser.add_argument(
         "-i", "--input", type=Path, default=DEFAULT_VIDEO, help="Input video path."
     )
-    parser.add_argument("-t", "--seconds", type=float, default=5.0, help="Clip length in seconds.")
+    parser.add_argument(
+        "-t",
+        "--seconds",
+        type=float,
+        default=None,
+        help="Optional clip length in seconds (default: full video).",
+    )
     args = parser.parse_args()
+
+    duration_args = ["-t", str(args.seconds)] if args.seconds is not None else []
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
-        reference_hashes = frame_md5s(
-            ["-i", str(args.input), "-t", str(args.seconds), "-map", "0:V:0"]
-        )
+        reference_hashes = frame_md5s(["-i", str(args.input), *duration_args, "-map", "0:V:0"])
 
-        print(f"Input: {args.input} ({args.seconds:g}s, {len(reference_hashes)} frames)\n")
-        print(f"{'Codec':38s} | {'Encode':>8s} | {'Decode':>8s} | {'Size':>9s} | Exact")
-        print("-" * 80)
+        if args.seconds is None:
+            input_size_bytes = args.input.stat().st_size
+            duration_label = "full video"
+        else:
+            ref_clip = tmp_dir / "reference_clip.mkv"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    str(args.input),
+                    *duration_args,
+                    "-c",
+                    "copy",
+                    str(ref_clip),
+                ],
+                check=True,
+            )
+            input_size_bytes = ref_clip.stat().st_size
+            duration_label = f"{args.seconds:g}s"
+
+        input_size_mb = input_size_bytes / 1_000_000
+        print(
+            f"Input: {args.input} ({duration_label}, {len(reference_hashes)} frames, "
+            f"{input_size_mb:.2f} MB)\n"
+        )
+        print(
+            f"{'Codec':38s} | {'Encode':>8s} | {'Decode':>8s} | {'Size':>9s} | "
+            f"{'Size Increase':>13s} | Exact"
+        )
+        print("-" * 96)
 
         for index, (label, codec_opts) in enumerate(CODEC_CASES):
             output = tmp_dir / f"clip_{index}.mkv"
@@ -67,8 +103,7 @@ def main() -> None:
                     "error",
                     "-i",
                     str(args.input),
-                    "-t",
-                    str(args.seconds),
+                    *duration_args,
                     "-map",
                     "0:V:0",
                     *codec_opts,
@@ -91,10 +126,12 @@ def main() -> None:
 
             hashes = frame_md5s(["-i", str(output)])
             exact = hashes == reference_hashes
-            size_mb = output.stat().st_size / 1_000_000
+            output_size_bytes = output.stat().st_size
+            size_mb = output_size_bytes / 1_000_000
+            size_increase_pct = ((output_size_bytes - input_size_bytes) / input_size_bytes) * 100
             print(
                 f"{label:38s} | {encode_time:7.3f}s | {decode_time:7.3f}s | "
-                f"{size_mb:6.2f} MB | {exact}"
+                f"{size_mb:6.2f} MB | {size_increase_pct:+12.1f}% | {exact}"
             )
 
 

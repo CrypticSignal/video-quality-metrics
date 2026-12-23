@@ -27,7 +27,7 @@ The graphs are embedded in the report, so `report.html` is a single file that yo
 The table contains the following for the original video and each value of the specified encoder parameter:
 - Parameter value
 - Time taken to transcode the video (seconds)
-- Size of the video (and percentage of the reference video's size for transcodes)
+- Size of the video
 - Video bitrate
 - Mean [Video Multimethod Assessment Fusion (VMAF)](https://github.com/Netflix/vmaf)
 - VMAF (1st Percentile) — the score at or below which the worst 1% of frames fall (99% of frames scored at or above it)
@@ -44,21 +44,21 @@ If you use the `-t` argument or Overview Mode, the table also contains a row for
 
 If you also pass `-P` / `--print`, the same table is printed in the terminal. Here's the terminal output from the same run that generated [`example_report/report.html`](example_report/report.html):
 ```
-┏━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ preset         ┃ Time Taken (s) ┃               Size ┃ Video Bitrate ┃   VMAF ┃ VMAF (1st Percentile) ┃
-┡━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━┩
-│ Original Video │              - │          12.917 MB │    1.526 Mbps │      - │                     - │
-├────────────────┼────────────────┼────────────────────┼───────────────┼────────┼───────────────────────┤
-│ veryslow       │        136.191 │  11.654 MB (90.2%) │    1.355 Mbps │ 97.359 │                91.691 │
-│ slower         │         81.228 │  12.478 MB (96.6%) │    1.465 Mbps │ 97.408 │                91.729 │
-│ slow           │         40.013 │  12.376 MB (95.8%) │    1.452 Mbps │ 97.324 │                91.772 │
-│ medium         │         27.944 │  12.796 MB (99.1%) │    1.508 Mbps │ 97.484 │                92.014 │
-│ fast           │         24.777 │ 13.317 MB (103.1%) │    1.577 Mbps │ 97.451 │                91.787 │
-│ faster         │         18.474 │ 13.164 MB (101.9%) │    1.556 Mbps │ 97.247 │                91.181 │
-│ veryfast       │         13.407 │  11.717 MB (90.7%) │    1.364 Mbps │ 95.410 │                86.751 │
-│ superfast      │          8.722 │ 16.398 MB (126.9%) │    1.987 Mbps │ 96.817 │                90.920 │
-│ ultrafast      │          5.024 │ 24.643 MB (190.8%) │    3.085 Mbps │ 97.989 │                91.922 │
-└────────────────┴────────────────┴────────────────────┴───────────────┴────────┴───────────────────────┘
+┏━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ preset         ┃ Time Taken (s) ┃      Size ┃ Video Bitrate ┃   VMAF ┃ VMAF (1st Percentile) ┃
+┡━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━┩
+│ Original Video │              - │ 12.917 MB │    1.526 Mbps │      - │                     - │
+├────────────────┼────────────────┼───────────┼───────────────┼────────┼───────────────────────┤
+│ veryslow       │        136.191 │ 11.654 MB │    1.355 Mbps │ 97.359 │                91.691 │
+│ slower         │         81.228 │ 12.478 MB │    1.465 Mbps │ 97.408 │                91.729 │
+│ slow           │         40.013 │ 12.376 MB │    1.452 Mbps │ 97.324 │                91.772 │
+│ medium         │         27.944 │ 12.796 MB │    1.508 Mbps │ 97.484 │                92.014 │
+│ fast           │         24.777 │ 13.317 MB │    1.577 Mbps │ 97.451 │                91.787 │
+│ faster         │         18.474 │ 13.164 MB │    1.556 Mbps │ 97.247 │                91.181 │
+│ veryfast       │         13.407 │ 11.717 MB │    1.364 Mbps │ 95.410 │                86.751 │
+│ superfast      │          8.722 │ 16.398 MB │    1.987 Mbps │ 96.817 │                90.920 │
+│ ultrafast      │          5.024 │ 24.643 MB │    3.085 Mbps │ 97.989 │                91.922 │
+└────────────────┴────────────────┴───────────┴───────────────┴────────┴───────────────────────┘
 VMAF values are the mean of the per-frame scores. VMAF (1st Percentile) is the score at or below which
 the worst 1% of frames fall (99% of frames scored at or above it). The best values are in green.
 Video bitrate confidence = high, method = video packet sizes
@@ -136,14 +136,14 @@ python main.py -i "ForBiggerFun.mp4" -e libx265 -c "preset slow crf 24,preset me
 ```
 The table produced (in `report.html` and, with `-P`, in the terminal) will look something like this:
 ```
-┏━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ Combination            ┃ Time Taken (s) ┃              Size ┃ Video Bitrate ┃   VMAF ┃ VMAF (1st Percentile) ┃
-┡━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━┩
-│ Original Video         │              - │         12.917 MB │    1.526 Mbps │      - │                     - │
-├────────────────────────┼────────────────┼───────────────────┼───────────────┼────────┼───────────────────────┤
-│ -preset slow -crf 24   │        129.134 │  9.783 MB (75.7%) │    1.106 Mbps │ 97.707 │                92.909 │
-│ -preset medium -crf 23 │        105.486 │ 10.023 MB (77.6%) │    1.138 Mbps │ 97.076 │                91.121 │
-└────────────────────────┴────────────────┴───────────────────┴───────────────┴────────┴───────────────────────┘
+┏━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Combination            ┃ Time Taken (s) ┃      Size ┃ Video Bitrate ┃   VMAF ┃ VMAF (1st Percentile) ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━┩
+│ Original Video         │              - │ 12.917 MB │    1.526 Mbps │      - │                     - │
+├────────────────────────┼────────────────┼───────────┼───────────────┼────────┼───────────────────────┤
+│ -preset slow -crf 24   │        129.134 │  9.783 MB │    1.106 Mbps │ 97.707 │                92.909 │
+│ -preset medium -crf 23 │        105.486 │ 10.023 MB │    1.138 Mbps │ 97.076 │                91.121 │
+└────────────────────────┴────────────────┴───────────┴───────────────┴────────┴───────────────────────┘
 VMAF values are the mean of the per-frame scores. VMAF (1st Percentile) is the score at or below which
 the worst 1% of frames fall (99% of frames scored at or above it). The best values are in green.
 ```

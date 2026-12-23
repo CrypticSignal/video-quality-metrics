@@ -432,8 +432,8 @@ class TestResults(unittest.TestCase):
         self.assertTrue(is_best(ssim_col, row_a, rows, decimal_places=3))
         self.assertTrue(is_best(ssim_col, row_b, rows, decimal_places=3))
 
-    def test_size_percentage_and_exports(self):
-        """Size shows % of reference for transcodes, and CSV/JSON exports contain expected data."""
+    def test_size_formatting_and_exports(self):
+        """Size shows SI-formatted bytes without percentages, and CSV/JSON exports contain expected data."""
         original = ResultRow("Original Video", "h264", 2000, 1_000_000, "confidence = high")
         transcode = ResultRow(
             "23",
@@ -451,7 +451,7 @@ class TestResults(unittest.TestCase):
         )
         rows = [original, transcode]
         columns = {c.name: c for c in get_columns("crf", ["VMAF"], 3)}
-        self.assertEqual(columns["Size"].text(transcode), "1.000 KB (50.0%)")
+        self.assertEqual(columns["Size"].text(transcode), "1.000 KB")
         self.assertEqual(columns["VMAF (1st Percentile)"].text(transcode), "90.100")
 
         with tempfile.TemporaryDirectory() as tmp:
