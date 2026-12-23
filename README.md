@@ -121,7 +121,7 @@ Overview Mode is activated with the `--interval` and `--clip-length` arguments. 
 
 Example: `python main.py -i ForBiggerFun.mp4 -p crf -v 17 18 19 --interval 5 --clip-length 2`
 
-In the example above, an overview video is created by concatenating 2-second-long clips (`--clip-length 2`) every 5s (`--interval 5`) from the original video. In this example, a one-minute-long video is turned into an overview video that is 24 seconds long (12 clips). Transcoding and calculating the quality metrics of a video that is 24 seconds long is quicker than doing so with a one-minute-long video.
+In the example above, an overview video is created by concatenating 2-second-long clips (`--clip-length 2`) every 5s (`--interval 5`) from the original video. In this example, a 60-second video is turned into an overview video that is 24 seconds long (12 clips). Transcoding and calculating the quality metrics of a video that is 24 seconds long is quicker than doing so with a 60-second video.
 
 _An alternative method of reducing the execution time of this program is by only using the first x seconds of the original video (you can do this with the `-t` argument), but **Overview Mode** provides a better representation of the whole video._
 
