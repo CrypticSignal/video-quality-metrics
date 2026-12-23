@@ -6,18 +6,18 @@ grow larger on longer or higher-resolution footage.
 
 ## 1. Overview Mode Lossless Codecs (`benchmark_overview_codecs.py`)
 
-Input: first 5s (120 frames) of `ForBiggerFun.mp4`. Every codec was verified bit-exact via
+Input: full `ForBiggerFun.mp4` (60s, 1,440 frames, 12.92 MB). Every codec was verified bit-exact via
 `framemd5`.
 
-| Codec | Encode | Decode | Size | Bit-Exact |
-| --- | ---: | ---: | ---: | :---: |
-| `ffv1 -level 3` (previous default) | 1.614s | 0.893s | 19.92 MB | Yes |
-| `ffv1 -level 3 -coder 0 -slices 16` | 1.322s | 0.846s | 20.05 MB | Yes |
-| `ffv1 -level 3 -coder 1 -slices 16` | 1.516s | 1.205s | 17.95 MB | Yes |
-| **`utvideo`** | **0.471s** | **0.225s** | 43.15 MB | **Yes** |
-| `ffvhuff` | 0.451s | 0.355s | 53.99 MB | Yes |
+| Codec | Encode | Decode | Size | Size Increase | Bit-Exact |
+| --- | ---: | ---: | ---: | ---: | :---: |
+| `ffv1 -level 3` (previous default) | 18.572s | 10.786s | 229.58 MB | +1677.3% | Yes |
+| `ffv1 -level 3 -coder 0 -slices 16` | 15.202s | 10.161s | 230.80 MB | +1686.7% | Yes |
+| `ffv1 -level 3 -coder 1 -slices 16` | 18.479s | 14.506s | 206.46 MB | +1498.3% | Yes |
+| **`utvideo`** | **5.176s** | **1.931s** | 496.62 MB | +3744.6% | **Yes** |
+| `ffvhuff` | 6.577s | 3.551s | 636.15 MB | +4824.7% | Yes |
 
-**Takeaway:** `utvideo` is **3.4× faster to encode** and **4.0× faster to decode** than `ffv1 -level 3`
+**Takeaway:** `utvideo` is **3.6× faster to encode** and **5.6× faster to decode** than `ffv1 -level 3`
 (important because `Overview_Video.mkv` is decoded twice per comparison: once during transcoding and
 once during `libvmaf`). VQM uses `utvideo` for standard 8-bit SDR pixel formats and falls back to
 `ffv1 -level 3 -coder 0 -slices 16` for 10-bit/12-bit, HDR, full-range, or odd-dimension inputs.
