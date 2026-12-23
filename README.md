@@ -117,7 +117,7 @@ python main.py -i ForBiggerFun.mp4 -e h264_amf -p quality -v balanced speed qual
 When VQM finishes, open `report.html` in the output folder to see the results.
 
 ## Overview Mode
-Overview Mode is activated with the `--interval` and `--clip-length` arguments. The benefit of this mode is especially apparent with long videos, such as movies. It creates a shorter overview video by grabbing a segment of `--clip-length` seconds every `--interval` seconds from the original video and concatenating them. You can omit `--clip-length` if you want 1-second clips, as that is the default. As the overview video can be much shorter than the original, the process of transcoding and calculating the quality metrics is quicker.
+Overview Mode is activated when the `--interval` and `--clip-length` arguments are specified. The benefit of this mode is especially apparent with long videos, such as movies. It creates a shorter overview video by grabbing a segment of `--clip-length` seconds every `--interval` seconds from the original video and concatenating them. You can omit `--clip-length` if you want 1-second clips, as that is the default. As the overview video can be much shorter than the original, the process of transcoding and calculating the quality metrics is quicker.
 
 Example: `python main.py -i ForBiggerFun.mp4 -p crf -v 17 18 19 --interval 5 --clip-length 2`
 
