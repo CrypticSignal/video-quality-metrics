@@ -4,8 +4,16 @@ from argparse import ArgumentParser, ArgumentTypeError, RawTextHelpFormatter
 from collections.abc import Callable
 
 
-def number(number_type: type, minimum: float, exclusive: bool = False) -> Callable[[str], float]:
-    """Return an argparse type that converts the value to number_type and checks its minimum.
+from utils import VERSION_DATE
+
+
+def number(
+    number_type: type,
+    minimum: float,
+    maximum: float | None = None,
+    exclusive: bool = False,
+) -> Callable[[str], float]:
+    """Return an argparse type that converts the value to number_type and checks its bounds.
 
     If exclusive is True, the value must be greater than the minimum rather than at least it.
     """
@@ -21,12 +29,23 @@ def number(number_type: type, minimum: float, exclusive: bool = False) -> Callab
         if converted < minimum or (exclusive and converted == minimum):
             comparison = "greater than" if exclusive else "at least"
             raise ArgumentTypeError(f"must be {comparison} {minimum}, not {value}")
+        if maximum is not None and converted > maximum:
+            raise ArgumentTypeError(f"must be at most {maximum}, not {value}")
         return converted
 
     return parse
 
 
-parser = ArgumentParser(formatter_class=RawTextHelpFormatter)
+parser = ArgumentParser(
+    description="Compare VMAF, PSNR (Y) and SSIM (Y) across FFmpeg encoder settings.",
+    formatter_class=RawTextHelpFormatter,
+)
+
+parser.add_argument(
+    "--version",
+    action="version",
+    version=f"Video Quality Metrics ({VERSION_DATE})",
+)
 
 general_args = parser.add_argument_group("General Arguments")
 encoder_args = parser.add_argument_group("Encoder Arguments")
@@ -93,8 +112,8 @@ general_args.add_argument(
     "--skip-libvmaf",
     action="store_true",
     default=False,
-    help="Skip quality metrics calculation if its output file exists, is newer than the transcoded video\n"
-    "and was calculated with the same settings (metrics, model, -n and -vf).",
+    help="Skip quality metrics calculation if its output file exists, is newer than the transcoded and reference videos\n"
+    "and was calculated with the same settings (metrics, model, -n, -vf and reference options).",
 )
 
 general_args.add_argument(
@@ -102,7 +121,35 @@ general_args.add_argument(
     "--skip-transcoding",
     action="store_true",
     default=False,
-    help="Skip transcoding if output file exists.",
+    help="Skip transcoding (and reference video creation) if the output file already exists.",
+)
+
+general_args.add_argument(
+    "--delete-transcodes",
+    action="store_true",
+    default=False,
+    help="Delete each transcoded video after its quality metrics have been calculated to save disk space.",
+)
+
+general_args.add_argument(
+    "--csv",
+    action="store_true",
+    default=False,
+    help="Also save the results table as results.csv in the output folder.",
+)
+
+general_args.add_argument(
+    "--json",
+    action="store_true",
+    default=False,
+    help="Also save the results and notes as results.json in the output folder.",
+)
+
+general_args.add_argument(
+    "--dry-run",
+    action="store_true",
+    default=False,
+    help="Print the FFmpeg commands that would be run without executing them.",
 )
 
 general_args.add_argument(
@@ -140,20 +187,20 @@ general_args.add_argument(
 
 encoder_args.add_argument(
     "--av1-cpu-used",
-    type=int,
-    default=5,
-    choices=range(1, 9),
-    metavar="<1-8>",
-    help="Only applicable if the libaom-av1 (AV1) encoder is chosen. Set the quality/encoding speed tradeoff.\n"
-    "Lower values mean slower encoding but better quality, and vice-versa",
+    type=number(int, 0, maximum=8),
+    default=None,
+    metavar="<0-8>",
+    help="Only applicable if the libaom-av1 (AV1) encoder is chosen. Set the quality/encoding speed tradeoff (default: 5).\n"
+    "Lower values mean slower encoding but better quality, and vice-versa.",
 )
 
 encoder_args.add_argument(
     "-e",
     "--encoder",
-    type=str,
-    default="libx264",
-    help="Specify an ffmpeg video encoder.\nExamples: libx265, h264_amf, libaom-av1",
+    nargs="+",
+    default=["libx264"],
+    help="Specify one or more FFmpeg video encoders.\n"
+    "Examples: -e libx265, -e libx264 libx265, -e h264_amf, -e libaom-av1",
 )
 
 encoder_args.add_argument(
@@ -186,19 +233,17 @@ encoder_args.add_argument(
 overview_mode_args.add_argument(
     "-cl",
     "--clip-length",
-    type=int,
-    default=1,
-    choices=range(1, 61),
+    type=number(int, 1, maximum=60),
+    default=None,
     metavar="<1-60>",
     help="When using Overview Mode, a X seconds long segment is taken from the original video every --interval seconds and these segments are concatenated to create the overview video.\n"
-    "Specify a value for X (in the range 1-60)",
+    "Specify a value for X (in the range 1-60, default: 1).",
 )
 
 overview_mode_args.add_argument(
     "--interval",
-    type=int,
+    type=number(int, 1, maximum=600),
     default=None,
-    choices=range(1, 601),
     metavar="<1-600>",
     help="To activate Overview Mode, this argument must be specified.\n"
     "Overview Mode creates a lossless overview video by grabbing a --clip-length long segment every X seconds from the original video.\nSpecify a value for X (in the range 1-600)",
@@ -210,7 +255,7 @@ vmaf_args.add_argument(
     type=number(int, 1),
     default=1,
     metavar="<x>",
-    help="Set a value for libvmaf's n_subsample option if you only want the VMAF/PSNR to be calculated for every nth frame.\nWithout this argument, VMAF/PSNR scores will be calculated for every frame.",
+    help="Set a value for libvmaf's n_subsample option if you only want VMAF/PSNR/SSIM to be calculated for every nth frame.\nWithout this argument, scores will be calculated for every frame.",
 )
 
 vmaf_args.add_argument(
@@ -228,5 +273,12 @@ vmaf_args.add_argument(
     dest="four_k_model",
     action="store_true",
     help="Use the VMAF 4K model, which predicts the quality of video viewed on a 4K display.\n"
-    "It cannot be used with --phone-model.",
+    "It cannot be used with --phone-model or --neg-model.",
+)
+
+vmaf_args.add_argument(
+    "--neg-model",
+    action="store_true",
+    help="Use the VMAF NEG (No Enhancement Gain) model (vmaf_v0.6.1neg.json), recommended for encoder comparisons.\n"
+    "It cannot be used with --4k-model.",
 )

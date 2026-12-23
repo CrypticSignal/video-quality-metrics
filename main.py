@@ -1,6 +1,7 @@
 import glob
 import json
 import re
+import shlex
 import sys
 from argparse import Namespace
 from dataclasses import dataclass
@@ -9,29 +10,34 @@ from statistics import fmean
 
 from args import parser
 from ffmpeg_tasks import (
+    build_quality_metrics_command,
+    build_transcode_command,
     calculate_quality_metrics,
     check_ffmpeg,
     transcode,
     vmaf_model_path,
 )
-from graphs import plot_mean_vmaf_graph, plot_per_frame_graph
-from metrics import enabled_metrics, read_per_frame_scores
+from graphs import plot_bitrate_vs_vmaf_graph, plot_mean_vmaf_graph, plot_per_frame_graph
+from metrics import enabled_metrics, harmonic_mean_score, percentile, read_per_frame_scores
 from reference_video import create_overview_video, cut_video
 from report import write_report
-from results import ResultRow, describe_bitrate_sources, print_results
-from utils import line, log, setup_logging
+from results import (
+    ResultRow,
+    describe_bitrate_sources,
+    export_csv,
+    export_json,
+    print_results,
+)
+from utils import VERSION_DATE, exit_program, line, log, setup_logging
 from video_info import (
     count_video_frames,
     get_frame_rate,
     get_hdr_format,
     get_resolution,
-    get_video_bitrate,
+    get_video_bitrate_and_frames,
     get_video_stream,
     probe,
 )
-
-# Update this whenever the program is changed.
-VERSION_DATE = "31st October 2026"
 
 
 def sanitise(name: str) -> str:
@@ -39,37 +45,90 @@ def sanitise(name: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_-]", "_", name)
 
 
+def get_encoders(args: Namespace) -> list[str]:
+    """Return the selected video encoder(s) as a list."""
+    return [args.encoder] if isinstance(args.encoder, str) else list(args.encoder)
+
+
 @dataclass
 class Comparison:
     """One set of encoder options to test, e.g. "-crf 23" or "-preset slow -crf 24"."""
 
     label: str  # Shown in the table and the bar graph.
+    encoder: str  # FFmpeg video encoder, e.g. "libx264".
     encoder_options: list[str]
     name: str  # Used to name the output folder and the transcoded video.
 
 
 def get_comparisons(args: Namespace) -> list[Comparison]:
-    if args.combinations:
-        comparisons = []
-        # e.g. "preset slow crf 24,preset medium crf 23"
-        for combination in args.combinations.split(","):
-            words = combination.split()
-            # e.g. ["preset", "slow", "crf", "24"] -> ["-preset", "slow", "-crf", "24"]
-            options = [f"-{word}" if i % 2 == 0 else word for i, word in enumerate(words)]
-            name = "_".join(words)
-            comparisons.append(
-                Comparison(" ".join(options), options, sanitise(f"{args.encoder}_{name}"))
-            )
-        return comparisons
+    encoders = get_encoders(args)
+    multiple_encoders = len(encoders) > 1
+    comparisons: list[Comparison] = []
 
-    return [
-        Comparison(
-            value,
-            [f"-{args.parameter}", value],
-            sanitise(f"{args.encoder}_{args.parameter}_{value}"),
-        )
-        for value in args.values
-    ]
+    if args.combinations:
+        # e.g. "preset slow crf 24,preset medium crf 23"
+        for raw_combination in args.combinations.split(","):
+            try:
+                words = shlex.split(raw_combination)
+            except ValueError as error:
+                raise ValueError(f"Invalid combination '{raw_combination}': {error}") from None
+            if not words:
+                raise ValueError(
+                    "Empty combination in -c/--combinations. Check for extra or trailing commas."
+                )
+            if len(words) % 2 != 0:
+                raise ValueError(
+                    f"Combination '{raw_combination.strip()}' must contain parameter/value pairs."
+                )
+
+            options: list[str] = []
+            name_parts: list[str] = []
+            for i, word in enumerate(words):
+                if i % 2 == 0:
+                    option_name = word.lstrip("-")
+                    if not option_name:
+                        raise ValueError(
+                            f"Empty parameter name in combination '{raw_combination}'."
+                        )
+                    options.append(f"-{option_name}")
+                    name_parts.append(option_name)
+                else:
+                    options.append(word)
+                    name_parts.append(word)
+
+            base_label = " ".join(options)
+            suffix = "_".join(name_parts)
+            for encoder in encoders:
+                label = f"{encoder}: {base_label}" if multiple_encoders else base_label
+                comparisons.append(
+                    Comparison(label, encoder, list(options), sanitise(f"{encoder}_{suffix}"))
+                )
+    else:
+        parameter = args.parameter.lstrip("-")
+        if not parameter:
+            raise ValueError("Parameter (-p/--parameter) cannot be empty.")
+        for encoder in encoders:
+            for value in args.values:
+                label = f"{encoder}: {value}" if multiple_encoders else value
+                comparisons.append(
+                    Comparison(
+                        label,
+                        encoder,
+                        [f"-{parameter}", value],
+                        sanitise(f"{encoder}_{parameter}_{value}"),
+                    )
+                )
+
+    seen_names: dict[str, str] = {}
+    for comparison in comparisons:
+        if comparison.name in seen_names:
+            raise ValueError(
+                f"Duplicate or colliding comparison '{comparison.label}' and "
+                f"'{seen_names[comparison.name]}' (both map to '{comparison.name}')."
+            )
+        seen_names[comparison.name] = comparison.label
+
+    return comparisons
 
 
 def get_folder_names(input_videos: list[str]) -> dict[str, str]:
@@ -86,7 +145,9 @@ def get_folder_names(input_videos: list[str]) -> dict[str, str]:
     }
 
 
-def get_output_folder(filename: str, args: Namespace, multiple_inputs: bool) -> Path:
+def get_output_folder(
+    filename: str, args: Namespace, multiple_inputs: bool, create: bool = True
+) -> Path:
     if args.interval:
         name = f"{filename}_overview_mode"
     elif args.combinations:
@@ -104,14 +165,31 @@ def get_output_folder(filename: str, args: Namespace, multiple_inputs: bool) -> 
     else:
         output_folder = Path(args.output_folder)
 
-    output_folder.mkdir(parents=True, exist_ok=True)
+    if create:
+        output_folder.mkdir(parents=True, exist_ok=True)
     return output_folder
 
 
-def video_row(label: str, video_path: str | Path, info: dict, args: Namespace) -> ResultRow:
-    """Return the table row of a video, without any quality metrics."""
-    bitrate, bitrate_source = get_video_bitrate(video_path, info, args.decimal_places)
-    return ResultRow(label, get_codec(info), int(info["format"]["size"]), bitrate, bitrate_source)
+def video_row(
+    label: str,
+    video_path: str | Path,
+    info: dict,
+    args: Namespace,
+    reference_size: int | None = None,
+) -> tuple[ResultRow, int | None]:
+    """Return the table row of a video (without quality metrics) and its video packet count."""
+    bitrate, bitrate_source, frame_count = get_video_bitrate_and_frames(
+        video_path, info, args.decimal_places
+    )
+    row = ResultRow(
+        label,
+        get_codec(info),
+        int(info["format"]["size"]),
+        bitrate,
+        bitrate_source,
+        reference_size=reference_size,
+    )
+    return row, frame_count
 
 
 def get_codec(info: dict) -> str:
@@ -131,16 +209,20 @@ def get_notes(
     if args.transcode_length:
         notes.append(f"Only the first {args.transcode_length:g}s was used.")
     if args.interval:
-        notes.append(
-            f"Overview Mode: a {args.clip_length}s clip was taken every {args.interval}s."
-        )
-    notes.append(f"Transcoded with: {args.encoder}")
+        clip_length = 1 if getattr(args, "clip_length", None) is None else args.clip_length
+        notes.append(f"Overview Mode: a {clip_length}s clip was taken every {args.interval}s.")
+    encoders = ", ".join(get_encoders(args))
+    notes.append(f"Transcoded with: {encoders}")
     notes.append(f"FFmpeg output options: {args.output_options}")
     if args.video_filters:
         notes.append(
             "Filter(s) applied to original video before quality metrics calculation: "
             f"{args.video_filters}"
         )
+    model_name = vmaf_model_path(args).name
+    if getattr(args, "phone_model", False):
+        model_name += " (phone model)"
+    notes.append(f"VMAF model: {model_name}")
     notes.append(f"libvmaf n_subsample: {args.n_subsample}")
     if hdr_format:
         notes.append(hdr_warning(filename, hdr_format))
@@ -162,41 +244,70 @@ SETTINGS_KEY = "vqm_settings"
 
 def quality_metrics_settings(args: Namespace) -> dict:
     """Return the settings that affect the quality metrics."""
+    clip_length = 1 if args.clip_length is None else args.clip_length
     return {
         "metrics": enabled_metrics(args),
         "model": vmaf_model_path(args).name,
         "phone_model": args.phone_model,
         "n_subsample": args.n_subsample,
         "video_filters": args.video_filters,
+        "transcode_length": args.transcode_length,
+        "interval": args.interval,
+        "clip_length": clip_length if args.interval else None,
     }
 
 
-def save_settings(json_path: Path, settings: dict) -> None:
-    """Add the settings used to calculate the quality metrics to libvmaf's JSON log."""
+def save_settings(json_path: Path, settings: dict) -> dict:
+    """Add the settings used to calculate the quality metrics to libvmaf's JSON log.
+
+    Returns the parsed JSON data so the caller doesn't need to parse the file a second time.
+    """
     data = json.loads(json_path.read_text(encoding="utf-8"))
     data[SETTINGS_KEY] = settings
     json_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return data
 
 
-def reason_to_recalculate(json_path: Path, transcoded_video: Path, settings: dict) -> str | None:
-    """Return why the saved quality metrics can't be reused, or None if they can."""
+def load_reusable_scores(
+    json_path: Path,
+    transcoded_video: Path,
+    settings: dict,
+    reference_video: str | Path | None = None,
+) -> tuple[dict | None, str | None]:
+    """Return (parsed_data, None) if saved scores can be reused, or (None, reason) otherwise."""
     if not json_path.exists():
-        return "it does not exist"
-    if json_path.stat().st_mtime <= transcoded_video.stat().st_mtime:
-        return "it is older than the transcoded video"
+        return None, "it does not exist"
+    json_mtime = json_path.stat().st_mtime
+    if json_mtime <= transcoded_video.stat().st_mtime:
+        return None, "it is older than the transcoded video"
+    if reference_video is not None and json_mtime <= Path(reference_video).stat().st_mtime:
+        return None, "it is older than the reference video"
     try:
-        saved_settings = json.loads(json_path.read_text(encoding="utf-8")).get(SETTINGS_KEY)
+        data = json.loads(json_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return "it could not be read"
+        return None, "it could not be read"
+    saved_settings = data.get(SETTINGS_KEY)
     if saved_settings is None:
-        return "the settings used to calculate it are unknown"
+        return None, "the settings used to calculate it are unknown"
     if saved_settings != settings:
-        return "it was calculated with different settings"
-    return None
+        return None, "it was calculated with different settings"
+    return data, None
+
+
+def reason_to_recalculate(
+    json_path: Path,
+    transcoded_video: Path,
+    settings: dict,
+    reference_video: str | Path | None = None,
+) -> str | None:
+    """Return why the saved quality metrics can't be reused, or None if they can."""
+    _, reason = load_reusable_scores(json_path, transcoded_video, settings, reference_video)
+    return reason
 
 
 def warn_if_mismatched(
     transcoded_video: Path,
+    transcoded_frame_count: int | None,
     reference_frame_count: int | None,
     reference_resolution: tuple[int, int] | None,
     args: Namespace,
@@ -204,7 +315,11 @@ def warn_if_mismatched(
     """Warn if the transcode's frame count or resolution differs from the reference video's."""
     # libvmaf compares the frames in order, so a frame that was dropped or duplicated when
     # transcoding means that every frame after it is compared against the wrong frame.
-    frame_count = count_video_frames(transcoded_video)
+    frame_count = (
+        transcoded_frame_count
+        if transcoded_frame_count is not None
+        else count_video_frames(transcoded_video)
+    )
     if reference_frame_count and frame_count and frame_count != reference_frame_count:
         log.warning(
             f"Warning: {transcoded_video} has {frame_count} frames but the reference video has "
@@ -226,15 +341,30 @@ def warn_if_mismatched(
         )
 
 
+def compute_shared_y_limits(metric: str, all_scores: list[float]) -> tuple[float, float]:
+    """Return shared (y_min, y_max) limits so per-frame graphs are directly comparable."""
+    low, high = min(all_scores), max(all_scores)
+    min_pad = 0.002 if metric == "SSIM (Y)" else 0.5
+    pad = max((high - low) * 0.05, min_pad)
+    y_min = max(0.0, low - pad)
+    y_max = high + pad
+    if metric == "VMAF":
+        y_max = min(100.0, y_max)
+    elif metric == "SSIM (Y)":
+        y_max = min(1.0, y_max)
+    return y_min, y_max
+
+
 def run_comparison(
     comparison: Comparison,
     reference_video: str | Path,
+    reference_size: int,
     reference_frame_count: int | None,
     reference_resolution: tuple[int, int] | None,
     output_folder: Path,
     metrics: list[str],
     args: Namespace,
-) -> ResultRow:
+) -> tuple[ResultRow, list[int], dict[str, list[float]]]:
     """Transcode the reference video, calculate the quality metrics and return the table row."""
     folder = output_folder / comparison.name
     folder.mkdir(exist_ok=True)
@@ -246,33 +376,38 @@ def run_comparison(
         transcode_time = None
     else:
         transcode_time = transcode(
-            reference_video, comparison.encoder_options, transcoded_video, args
+            reference_video, comparison.encoder, comparison.encoder_options, transcoded_video, args
         )
 
     transcoded_info = probe(transcoded_video)
-    warn_if_mismatched(transcoded_video, reference_frame_count, reference_resolution, args)
+    row, transcoded_frame_count = video_row(
+        comparison.label, transcoded_video, transcoded_info, args, reference_size=reference_size
+    )
+    row.encoder = comparison.encoder
+    row.transcode_time = transcode_time
+    warn_if_mismatched(
+        transcoded_video, transcoded_frame_count, reference_frame_count, reference_resolution, args
+    )
 
-    # The scores are only reused if they were calculated after the video was last transcoded,
-    # and with the same settings. Otherwise, e.g. a metric that was disabled last time would be
-    # missing, or scores calculated with a different model would be shown.
+    # The scores are only reused if they were calculated after the video and reference were last
+    # updated, and with the same settings.
     settings = quality_metrics_settings(args)
-    reuse_scores = False
+    metrics_data: dict | None = None
     if args.skip_libvmaf:
-        reason = reason_to_recalculate(json_path, transcoded_video, settings)
-        reuse_scores = reason is None
-        if reuse_scores:
+        metrics_data, reason = load_reusable_scores(
+            json_path, transcoded_video, settings, reference_video
+        )
+        if metrics_data is not None:
             log.info(f"{json_path} exists. Skipping quality metrics calculation.")
         else:
             log.info(f"Not reusing {json_path} because {reason}.")
-    if not reuse_scores:
+    if metrics_data is None:
         calculate_quality_metrics(
             reference_video, transcoded_video, json_path, reference_resolution, args
         )
-        save_settings(json_path, settings)
+        metrics_data = save_settings(json_path, settings)
 
-    frame_numbers, scores = read_per_frame_scores(json_path, metrics)
-    row = video_row(comparison.label, transcoded_video, transcoded_info, args)
-    row.transcode_time = transcode_time
+    frame_numbers, scores = read_per_frame_scores(json_path, metrics, data=metrics_data)
     for metric in metrics:
         row.mean_scores[metric] = fmean(scores[metric])
         row.per_frame_graphs[metric] = plot_per_frame_graph(
@@ -282,7 +417,17 @@ def run_comparison(
             f"{row.mean_scores[metric]:.{args.decimal_places}f}",
             args.n_subsample,
         )
-    return row
+
+    vmaf_scores = scores["VMAF"]
+    row.vmaf_low = percentile(vmaf_scores, 1)
+    row.vmaf_min = min(vmaf_scores)
+    row.vmaf_harmonic = harmonic_mean_score(vmaf_scores)
+
+    if args.delete_transcodes:
+        transcoded_video.unlink(missing_ok=True)
+        log.info(f"Deleted transcoded video: {transcoded_video}")
+
+    return row, frame_numbers, scores
 
 
 def hdr_warning(filename: str, hdr_format: str) -> str:
@@ -292,16 +437,68 @@ def hdr_warning(filename: str, hdr_format: str) -> str:
     )
 
 
-def process_video(
-    input_video: str, folder_name: str, args: Namespace, multiple_inputs: bool
+def print_dry_run(
+    input_video: str,
+    folder_name: str,
+    comparisons: list[Comparison],
+    args: Namespace,
+    multiple_inputs: bool,
 ) -> None:
+    """Print the FFmpeg commands that would be executed for input_video without running them."""
+    output_folder = get_output_folder(folder_name, args, multiple_inputs, create=False)
+    reference_video: str | Path = input_video
+    line()
+    log.info(f"Dry run for {input_video} (output folder: {output_folder}):")
+    if args.transcode_length:
+        reference_video = (
+            output_folder / f"{Path(input_video).stem} [{args.transcode_length:g}s].mkv"
+        )
+        log.info(f"  [cut] Would create {reference_video} (first {args.transcode_length:g}s)")
+    elif args.interval:
+        clip_length = 1 if args.clip_length is None else args.clip_length
+        reference_video = output_folder / "Overview_Video.mkv"
+        log.info(
+            f"  [overview] Would create {reference_video} "
+            f"({clip_length}s clips every {args.interval}s)"
+        )
+
+    for comparison in comparisons:
+        folder = output_folder / comparison.name
+        transcoded_video = folder / f"{comparison.name}.mkv"
+        json_path = folder / "per_frame_metrics.json"
+        transcode_cmd = build_transcode_command(
+            reference_video, comparison.encoder, comparison.encoder_options, transcoded_video, args
+        )
+        vmaf_cmd = build_quality_metrics_command(
+            reference_video, transcoded_video, json_path, None, args
+        )
+        log.info(f"\n  [{comparison.label}] Transcode:")
+        log.info(f"    {shlex.join(transcode_cmd)}")
+        log.info(f"  [{comparison.label}] Quality metrics:")
+        log.info(f"    {shlex.join(vmaf_cmd)}")
+
+
+def process_video(
+    input_video: str,
+    folder_name: str,
+    comparisons: list[Comparison],
+    args: Namespace,
+    multiple_inputs: bool,
+) -> None:
+    if args.dry_run:
+        print_dry_run(input_video, folder_name, comparisons, args, multiple_inputs)
+        return
+
     filename = Path(input_video).name
     metrics = enabled_metrics(args)
 
     line()
     log.info(f"Here's some information about {filename}:")
     info = probe(input_video)
-    rows = [video_row("Original Video", input_video, info, args)]
+    if get_video_stream(info) is None:
+        exit_program(f"{input_video} does not contain a video stream.")
+    original_row, original_frame_count = video_row("Original Video", input_video, info, args)
+    rows = [original_row]
     log.info(f"Frame rate: {get_frame_rate(info)} FPS")
     for stream in info["streams"]:
         log.info(
@@ -320,26 +517,45 @@ def process_video(
     output_folder = get_output_folder(folder_name, args, multiple_inputs)
 
     # The reference video is what gets transcoded and what the transcodes are compared against.
-    reference_video = input_video
+    reference_video: str | Path = input_video
     if args.transcode_length:
-        reference_video = cut_video(input_video, output_folder, args.transcode_length)
+        reference_video = cut_video(
+            input_video, output_folder, args.transcode_length, skip_existing=args.skip_transcoding
+        )
     if args.interval:
         log.info("Overview Mode activated.")
+        clip_length = 1 if args.clip_length is None else args.clip_length
         reference_video = create_overview_video(
-            input_video, output_folder, args.interval, args.clip_length
+            input_video,
+            output_folder,
+            args.interval,
+            clip_length,
+            skip_existing=args.skip_transcoding,
         )
 
     if reference_video != input_video:
         # The transcodes are made from the cut or overview video, so their size should be
         # compared with it rather than with the whole original video.
         reference_info = probe(reference_video)
-        rows.append(video_row("Reference Video", reference_video, reference_info, args))
+        reference_row, reference_frame_count = video_row(
+            "Reference Video", reference_video, reference_info, args
+        )
+        rows.append(reference_row)
+        reference_size = reference_row.size
+    else:
+        reference_frame_count = original_frame_count
+        reference_size = original_row.size
 
-    first_column = "Combination" if args.combinations else args.parameter
+    if reference_frame_count is None:
+        reference_frame_count = count_video_frames(reference_video)
+
+    first_column = "Combination" if args.combinations else args.parameter.lstrip("-")
     title = f"Video Quality Metrics: {filename}"
     report_path = output_folder / "report.html"
 
-    def write_results(mean_vmaf_graph: str | None = None) -> None:
+    def write_results(
+        mean_vmaf_graph: str | None = None, bitrate_vmaf_graph: str | None = None
+    ) -> None:
         write_report(
             report_path,
             title,
@@ -349,26 +565,42 @@ def process_video(
             get_notes(filename, rows, hdr_format, args),
             mean_vmaf_graph,
             args.decimal_places,
+            bitrate_vmaf_graph=bitrate_vmaf_graph,
         )
 
-    reference_frame_count = count_video_frames(reference_video)
     reference_resolution = get_resolution(reference_video, args.video_filters)
-    comparisons = get_comparisons(args)
     log.info(f"Comparing: {', '.join(c.label for c in comparisons)}")
+    transcode_data: list[tuple[ResultRow, list[int], dict[str, list[float]]]] = []
     for comparison in comparisons:
-        rows.append(
-            run_comparison(
-                comparison,
-                reference_video,
-                reference_frame_count,
-                reference_resolution,
-                output_folder,
-                metrics,
-                args,
-            )
+        row, frame_numbers, scores = run_comparison(
+            comparison,
+            reference_video,
+            reference_size,
+            reference_frame_count,
+            reference_resolution,
+            output_folder,
+            metrics,
+            args,
         )
+        rows.append(row)
+        transcode_data.append((row, frame_numbers, scores))
         # Write the results after each comparison so that they are kept if the program stops.
         write_results()
+
+    # Re-plot per-frame graphs with shared y-axis bounds so transcodes are directly comparable.
+    if len(transcode_data) >= 2:
+        for metric in metrics:
+            all_scores = [score for _, _, scores in transcode_data for score in scores[metric]]
+            y_limits = compute_shared_y_limits(metric, all_scores)
+            for row, frame_numbers, scores in transcode_data:
+                row.per_frame_graphs[metric] = plot_per_frame_graph(
+                    metric,
+                    frame_numbers,
+                    scores[metric],
+                    f"{row.mean_scores[metric]:.{args.decimal_places}f}",
+                    args.n_subsample,
+                    y_limits=y_limits,
+                )
 
     transcodes = [row for row in rows if row.is_transcode]
     mean_vmaf_graph = plot_mean_vmaf_graph(
@@ -377,7 +609,18 @@ def process_video(
         [row.mean_scores["VMAF"] for row in transcodes],
         args.decimal_places,
     )
-    write_results(mean_vmaf_graph)
+    bitrate_vmaf_graph = plot_bitrate_vs_vmaf_graph(rows, args.decimal_places)
+    write_results(mean_vmaf_graph, bitrate_vmaf_graph)
+
+    notes = get_notes(filename, rows, hdr_format, args)
+    if args.csv:
+        csv_path = output_folder / "results.csv"
+        export_csv(csv_path, first_column, metrics, rows, args.decimal_places)
+        log.info(f"Saved CSV results to {csv_path}")
+    if args.json:
+        json_out_path = output_folder / "results.json"
+        export_json(json_out_path, first_column, metrics, rows, notes)
+        log.info(f"Saved JSON results to {json_out_path}")
 
     line()
     log.info(f"Open {report_path} in a web browser to see the results.")
@@ -387,7 +630,7 @@ def process_video(
             first_column,
             metrics,
             rows,
-            get_notes(filename, rows, hdr_format, args),
+            notes,
             args.decimal_places,
         )
 
@@ -398,6 +641,10 @@ def main() -> None:
         return
 
     args = parser.parse_args()
+    if args.combinations and (args.parameter or args.values):
+        parser.error(
+            "You cannot use combinations (-c) together with -p/--parameter or -v/--values."
+        )
     if not args.combinations and not (args.parameter and args.values):
         parser.error(
             "You must specify either combinations (-c) or a parameter (-p) and values (-v)."
@@ -406,17 +653,28 @@ def main() -> None:
         # The phone model is a transform defined in the default model file, which the 4K
         # model file does not have.
         parser.error("You cannot use --phone-model together with --4k-model.")
+    if args.neg_model and args.four_k_model:
+        parser.error("You cannot use --neg-model together with --4k-model.")
     if args.transcode_length and args.interval:
         parser.error("You cannot use -t/--transcode-length together with Overview Mode.")
-    if args.interval and args.clip_length > args.interval:
+    if args.clip_length is not None and not args.interval:
+        parser.error("-cl/--clip-length can only be used with Overview Mode (--interval).")
+    clip_length = 1 if args.clip_length is None else args.clip_length
+    if args.interval and clip_length > args.interval:
         # The clips would overlap, so some frames would be in the overview video twice.
         parser.error(
-            f"The clip length ({args.clip_length}s) may not be longer than the interval "
+            f"The clip length ({clip_length}s) may not be longer than the interval "
             f"({args.interval}s)."
         )
 
-    # The input can be a path or a glob pattern.
-    if Path(args.input_video).exists():
+    try:
+        comparisons = get_comparisons(args)
+    except ValueError as error:
+        parser.error(str(error))
+
+    # The input can be a file path or a glob pattern.
+    input_path = Path(args.input_video)
+    if input_path.is_file():
         input_videos = [args.input_video]
     else:
         # recursive=True makes "**" match any number of subfolders, e.g. "videos/**/*.mp4".
@@ -430,11 +688,23 @@ def main() -> None:
     line()
     log.info("Video Quality Metrics")
     log.info(f"Version Date: {VERSION_DATE}")
-    check_ffmpeg()
+
+    if args.av1_cpu_used is not None and "libaom-av1" not in get_encoders(args):
+        log.warning("Warning: --av1-cpu-used is ignored unless libaom-av1 is selected with -e.")
+
+    if not args.dry_run:
+        check_ffmpeg()
 
     folder_names = get_folder_names(input_videos)
-    for input_video in input_videos:
-        process_video(input_video, folder_names[input_video], args, len(input_videos) > 1)
+    try:
+        for input_video in input_videos:
+            process_video(
+                input_video, folder_names[input_video], comparisons, args, len(input_videos) > 1
+            )
+    except KeyboardInterrupt:
+        line()
+        log.error("Interrupted by user. Exiting.")
+        sys.exit(130)
 
 
 if __name__ == "__main__":
