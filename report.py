@@ -120,9 +120,10 @@ def write_report(
             f'<img class="summary-graph" src="{bitrate_vmaf_graph}" alt="Video Bitrate vs Mean VMAF">'
         )
     transcodes = [row for row in rows if row.is_transcode]
-    if transcodes:
+    transcodes_with_graphs = [row for row in transcodes if row.per_frame_graphs]
+    if transcodes_with_graphs:
         sections.append("<h2>Per-frame Scores</h2>")
-    for row in transcodes:
+    for row in transcodes_with_graphs:
         images = "".join(
             f'<img src="{graph}" alt="Per-frame {escape(metric)}">'
             for metric, graph in row.per_frame_graphs.items()

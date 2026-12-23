@@ -155,6 +155,7 @@ def build_quality_metrics_command(
     json_path: Path,
     reference_resolution: tuple[int, int] | None,
     args: Namespace,
+    scale_distorted: bool = True,
 ) -> list[str]:
     """Return the FFmpeg libvmaf command to compare distorted_video against reference_video."""
     # The model option is parsed again by libvmaf, as key=value pairs separated by colons.
@@ -183,11 +184,11 @@ def build_quality_metrics_command(
 
     video_filters = f"{args.video_filters}," if args.video_filters else ""
     # libvmaf needs both videos to have the same resolution, so if the transcode was scaled
-    # (e.g. with --output-options), scale it back. This does nothing if they already match.
+    # (e.g. with --output-options), scale it back. Skip the filter when resolutions already match.
     # The scale2ref filter isn't used for this because it has two outputs, and a filter with
     # several outputs can make FFmpeg 7 fail with "Assertion best_input >= 0 failed".
     scale = ""
-    if reference_resolution:
+    if reference_resolution and scale_distorted:
         width, height = reference_resolution
         scale = f"scale={width}:{height}:flags=bicubic,"
     filtergraph = (
@@ -229,6 +230,7 @@ def calculate_quality_metrics(
     json_path: Path,
     reference_resolution: tuple[int, int] | None,
     args: Namespace,
+    scale_distorted: bool = True,
 ) -> None:
     """Use libvmaf to compare the distorted video against the reference video.
 
@@ -236,7 +238,12 @@ def calculate_quality_metrics(
     resolution after the -vf filters, or None if it couldn't be found.
     """
     command = build_quality_metrics_command(
-        reference_video, distorted_video, json_path, reference_resolution, args
+        reference_video,
+        distorted_video,
+        json_path,
+        reference_resolution,
+        args,
+        scale_distorted=scale_distorted,
     )
     metrics = enabled_metrics(args)
     run_ffmpeg(command, f"Calculating the {'/'.join(metrics)} of {distorted_video}", args)

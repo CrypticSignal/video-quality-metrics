@@ -8,6 +8,8 @@ import matplotlib
 
 # The graphs are only saved, never shown in a window, so no GUI backend is needed.
 matplotlib.use("Agg")
+# Chunk long line paths so Agg stays fast and avoids overflow on videos with 100k+ frames.
+matplotlib.rcParams["agg.path.chunksize"] = 10000
 
 import matplotlib.pyplot as plt  # noqa: E402
 

@@ -14,9 +14,18 @@ import unittest
 from argparse import Namespace
 from pathlib import Path
 
-from ffmpeg_tasks import build_transcode_command
-from main import get_comparisons, get_folder_names, get_notes, reason_to_recalculate
+from ffmpeg_tasks import build_quality_metrics_command, build_transcode_command
+from main import (
+    get_comparisons,
+    get_folder_names,
+    get_notes,
+    load_reusable_scores,
+    reason_to_recalculate,
+    save_settings,
+    settings_path_for,
+)
 from metrics import harmonic_mean_score, percentile
+from reference_video import create_overview_video, overview_codec_options
 from results import (
     ResultRow,
     describe_bitrate_sources,
@@ -26,7 +35,14 @@ from results import (
     is_best,
 )
 from utils import format_si
-from video_info import get_frame_rate, get_hdr_format, get_video_stream
+from video_info import (
+    get_frame_rate,
+    get_hdr_format,
+    get_resolution_from_info,
+    get_video_bitrate_and_frames,
+    get_video_stream,
+    probe,
+)
 
 REPO_FOLDER = Path(__file__).parent
 VIDEO = REPO_FOLDER / "ForBiggerFun.mp4"
@@ -188,6 +204,150 @@ class TestVideoInfoAndCommands(unittest.TestCase):
         )
         self.assertLess(cmd_av1.index("-cpu-used"), cmd_av1.index("2M"))
         self.assertEqual(cmd_av1[cmd_av1.index("-cpu-used") + 1], "4")
+
+    def test_get_resolution_from_info_handles_rotation(self):
+        """Decoded resolution swaps width/height for 90/-90/270 degree display rotations."""
+        normal = {"streams": [{"codec_type": "video", "width": 1920, "height": 1080}]}
+        self.assertEqual(get_resolution_from_info(normal), (1920, 1080))
+
+        rotated_90 = {
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "width": 1920,
+                    "height": 1080,
+                    "side_data_list": [{"side_data_type": "Display Matrix", "rotation": 90}],
+                }
+            ]
+        }
+        self.assertEqual(get_resolution_from_info(rotated_90), (1080, 1920))
+
+        rotated_neg90 = {
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "width": 1280,
+                    "height": 720,
+                    "side_data_list": [{"side_data_type": "Display Matrix", "rotation": -90}],
+                }
+            ]
+        }
+        self.assertEqual(get_resolution_from_info(rotated_neg90), (720, 1280))
+
+        rotated_180 = {
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "width": 1920,
+                    "height": 1080,
+                    "side_data_list": [{"side_data_type": "Display Matrix", "rotation": 180}],
+                }
+            ]
+        }
+        self.assertEqual(get_resolution_from_info(rotated_180), (1920, 1080))
+
+        rotated_tag = {
+            "streams": [
+                {"codec_type": "video", "width": 1920, "height": 1080, "tags": {"rotate": "270"}}
+            ]
+        }
+        self.assertEqual(get_resolution_from_info(rotated_tag), (1080, 1920))
+
+    def test_build_quality_metrics_command_skips_scale_when_not_needed(self):
+        """libvmaf filtergraph omits bicubic scale when distorted and reference resolutions match."""
+        vmaf_args = Namespace(
+            four_k_model=False,
+            neg_model=False,
+            phone_model=False,
+            n_subsample=1,
+            n_threads=4,
+            disable_psnr=True,
+            disable_ssim=True,
+            video_filters=None,
+        )
+        cmd_scaled = build_quality_metrics_command(
+            "ref.mkv",
+            Path("dist.mkv"),
+            Path("metrics.json"),
+            (1280, 720),
+            vmaf_args,
+            scale_distorted=True,
+        )
+        self.assertIn("scale=1280:720:flags=bicubic,", cmd_scaled[cmd_scaled.index("-lavfi") + 1])
+
+        cmd_unscaled = build_quality_metrics_command(
+            "ref.mkv",
+            Path("dist.mkv"),
+            Path("metrics.json"),
+            (1280, 720),
+            vmaf_args,
+            scale_distorted=False,
+        )
+        self.assertNotIn("scale=", cmd_unscaled[cmd_unscaled.index("-lavfi") + 1])
+
+    def test_bitrate_lookup_can_skip_packet_scan(self):
+        """scan_packets=False uses stream metadata without invoking ffprobe on packets."""
+        info = {
+            "format": {"duration": "120.0"},
+            "streams": [{"codec_type": "video", "bit_rate": "5000000"}],
+        }
+        bitrate, source, frames = get_video_bitrate_and_frames(
+            "does_not_need_to_exist.mkv", info, decimal_places=3, scan_packets=False
+        )
+        self.assertEqual(bitrate, 5_000_000)
+        self.assertIn("video stream metadata", source or "")
+        self.assertIsNone(frames)
+
+    def test_overview_codec_selection(self):
+        """Standard 8-bit SDR uses UtVideo; 10-bit, HDR, full-range and odd sizes fall back to FFV1."""
+        sdr_8bit = {
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "pix_fmt": "yuv420p",
+                    "width": 1280,
+                    "height": 720,
+                    "color_space": "bt709",
+                }
+            ]
+        }
+        self.assertEqual(overview_codec_options(sdr_8bit), ["-c:V", "utvideo"])
+
+        hdr_10bit = {
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "pix_fmt": "yuv420p10le",
+                    "width": 3840,
+                    "height": 2160,
+                    "color_transfer": "smpte2084",
+                }
+            ]
+        }
+        self.assertEqual(
+            overview_codec_options(hdr_10bit),
+            ["-c:V", "ffv1", "-level", "3", "-coder", "0", "-slices", "16"],
+        )
+
+        odd_dims = {
+            "streams": [
+                {"codec_type": "video", "pix_fmt": "yuv420p", "width": 1281, "height": 720}
+            ]
+        }
+        self.assertIn("ffv1", overview_codec_options(odd_dims))
+
+        full_range = {
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "pix_fmt": "yuv420p",
+                    "width": 1280,
+                    "height": 720,
+                    "color_range": "pc",
+                }
+            ]
+        }
+        self.assertIn("ffv1", overview_codec_options(full_range))
 
 
 class TestMetricsStats(unittest.TestCase):
@@ -393,6 +553,60 @@ class TestReusingSavedScores(unittest.TestCase):
         # The scores were calculated with a different -n value than the current one.
         self.save({"vqm_settings": {"n_subsample": 2}})
         self.assertEqual(self.reason(), "it was calculated with different settings")
+
+    def test_sidecar_settings_reused_and_rejected_without_parsing_metrics(self):
+        """Sidecar vqm_settings.json avoids rewriting or unnecessarily parsing per_frame_metrics.json."""
+        self.save({"frames": [{"frameNum": 0, "metrics": {"vmaf": 95.0}}]})
+        save_settings(self.json_path, {"n_subsample": 1})
+        self.assertTrue(settings_path_for(self.json_path).exists())
+        # per_frame_metrics.json itself is not modified by save_settings.
+        self.assertNotIn("vqm_settings", json.loads(self.json_path.read_text(encoding="utf-8")))
+
+        data, reason = load_reusable_scores(
+            self.json_path, self.video, {"n_subsample": 1}, self.reference
+        )
+        self.assertIsNone(reason)
+        self.assertIsNotNone(data)
+        self.assertEqual(len(data["frames"]), 1)
+
+        # Even if per_frame_metrics.json is invalid JSON, mismatched sidecar settings reject it first.
+        self.json_path.write_text("not-json-at-all", encoding="utf-8")
+        os.utime(self.json_path, (1010, 1010))
+        data, reason = load_reusable_scores(
+            self.json_path, self.video, {"n_subsample": 2}, self.reference
+        )
+        self.assertIsNone(data)
+        self.assertEqual(reason, "it was calculated with different settings")
+
+
+def ffmpeg_available() -> bool:
+    """Return whether ffmpeg and ffprobe are installed."""
+    try:
+        subprocess.run(["ffmpeg", "-version"], capture_output=True, check=True)
+        subprocess.run(["ffprobe", "-version"], capture_output=True, check=True)
+        return True
+    except (OSError, subprocess.CalledProcessError):
+        return False
+
+
+@unittest.skipUnless(ffmpeg_available(), "FFmpeg/FFprobe not installed")
+class TestOverviewCreation(unittest.TestCase):
+    """Parallel lossless Overview Mode creation with real FFmpeg."""
+
+    def test_create_overview_video_parallel_utvideo(self):
+        """create_overview_video extracts clips in parallel using UtVideo for 8-bit SDR."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            info = probe(VIDEO)
+            overview = create_overview_video(
+                str(VIDEO), out_dir, interval=20, clip_length=1, info=info
+            )
+            self.assertTrue(overview.exists())
+            ov_info = probe(overview)
+            stream = get_video_stream(ov_info)
+            self.assertIsNotNone(stream)
+            self.assertEqual(stream["codec_name"], "utvideo")
+            self.assertGreater(float(ov_info["format"]["duration"]), 2.5)
 
 
 class TestArgumentErrors(unittest.TestCase):
