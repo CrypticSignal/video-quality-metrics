@@ -1,7 +1,6 @@
 """Plots the graphs as PNG data URIs, so that they can be embedded in the HTML report."""
 
 from base64 import b64encode
-from collections import defaultdict
 from io import BytesIO
 
 import matplotlib
@@ -12,8 +11,6 @@ matplotlib.use("Agg")
 matplotlib.rcParams["agg.path.chunksize"] = 10000
 
 import matplotlib.pyplot as plt  # noqa: E402
-
-from results import ResultRow  # noqa: E402
 
 
 def plot_per_frame_graph(
@@ -77,66 +74,6 @@ def plot_mean_vmaf_graph(
             fontsize=9,
         )
 
-    return to_data_uri()
-
-
-def plot_bitrate_vs_vmaf_graph(rows: list[ResultRow], decimal_places: int) -> str | None:
-    """Plot a Bitrate vs. Mean VMAF (rate-distortion) graph for transcodes with known bitrates."""
-    points = [
-        row
-        for row in rows
-        if row.is_transcode and row.bitrate is not None and "VMAF" in row.mean_scores
-    ]
-    if len(points) < 2:
-        return None
-
-    max_bitrate = max(row.bitrate for row in points if row.bitrate is not None)
-    if max_bitrate >= 1_000_000:
-        scale, unit = 1_000_000, "Mbps"
-    else:
-        scale, unit = 1_000, "Kbps"
-
-    plt.figure(figsize=(10, 6))
-    plt.suptitle("Video Bitrate vs Mean VMAF")
-    plt.xlabel(f"Video Bitrate ({unit})")
-    plt.ylabel("Mean VMAF")
-
-    by_encoder: dict[str, list[ResultRow]] = defaultdict(list)
-    for row in points:
-        by_encoder[row.encoder or "Transcode"].append(row)
-
-    palette = ["#2563eb", "#16a34a", "#ea580c", "#9333ea", "#dc2626", "#0891b2"]
-    multiple_encoders = len(by_encoder) > 1
-
-    for idx, (encoder, group) in enumerate(by_encoder.items()):
-        group_sorted = sorted(group, key=lambda r: r.bitrate or 0)
-        xs = [(r.bitrate or 0) / scale for r in group_sorted]
-        ys = [r.mean_scores["VMAF"] for r in group_sorted]
-        colour = palette[idx % len(palette)]
-        plt.plot(
-            xs,
-            ys,
-            marker="o",
-            linewidth=1.8,
-            markersize=7,
-            color=colour,
-            label=encoder if multiple_encoders else None,
-        )
-        for row, x, y in zip(group_sorted, xs, ys):
-            short_label = (
-                row.label.removeprefix(f"{encoder}: ") if multiple_encoders else row.label
-            )
-            plt.annotate(
-                f"{short_label} ({y:.{decimal_places}f})",
-                xy=(x, y),
-                xytext=(5, 5),
-                textcoords="offset points",
-                fontsize=8,
-            )
-
-    if multiple_encoders:
-        plt.legend(loc="lower right")
-    plt.grid(True, alpha=0.3)
     return to_data_uri()
 
 

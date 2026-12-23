@@ -20,7 +20,6 @@ The report contains:
 - A table of the results (see below). The highest VMAF, VMAF (1% Low), PSNR (Y) and SSIM (Y) values are highlighted in green, and you can click a column's heading to sort the transcodes by it.
 - Notes underneath the table, such as the codec of the original video, the encoder(s) used to transcode it, the VMAF model and the FFmpeg options used.
 - A bar graph of the mean VMAF achieved with each encoder parameter value or combination.
-- A Video Bitrate vs Mean VMAF (rate-distortion) graph when comparing two or more transcodes with known bitrates.
 - Graphs of the per-frame VMAF, PSNR (Y) and SSIM (Y) of each transcode, using shared y-axis bounds per metric for direct comparison. Each transcode's graphs can be expanded by clicking its name (which also shows Mean, 1% Low, Min and Harmonic Mean VMAF).
 
 The graphs are embedded in the report, so `report.html` is a single file that you can share. You can also pass `--csv` and/or `--json` to save machine-readable `results.csv` / `results.json` files in the output folder.
@@ -80,10 +79,9 @@ The results are saved in a folder named after the input video (e.g. `ForBiggerFu
 - The reference video (and `overview_settings.json` in Overview Mode), if you use the `-t` argument or Overview Mode.
 
 ## Graphs
-In addition to the table, `report.html` contains three types of embedded graphs:
+In addition to the table, `report.html` contains two types of embedded graphs:
 - A graph (type 1) for each encoder parameter value, showing the per-frame VMAF, SSIM and PSNR.
 - A graph (type 2) where the average VMAF is plotted against the value of the encoder parameter.
-- A rate-distortion graph (type 3) where Video Bitrate is plotted against Mean VMAF (grouped by encoder when comparing multiple encoders).
 
 Here's an example of graph type 1:
 
@@ -94,10 +92,6 @@ _This particular graph shows the per-frame VMAF score. An example of the per-fra
 Here's an example of graph type 2 if you opt to compare CRF values:
 
 ![CRF vs VMAF graph](https://github.com/CrypticSignal/video-quality-metrics/blob/master/example_graphs/CRF%20vs%20VMAF.png?raw=true)
-
-Here's an example of graph type 3 (Video Bitrate vs Mean VMAF):
-
-![Bitrate vs Mean VMAF graph](example_graphs/Bitrate%20vs%20Mean%20VMAF.png)
 
 # Usage
 You must specify one or more encoders (using the `-e` argument, defaults to `libx264`), an FFmpeg encoder parameter (using the `-p` argument, e.g. `-p preset`, `-p crf` or `-p quality`) and the values you want to compare (using the `-v` argument).
@@ -314,7 +308,7 @@ The source of the quoted text, plus additional information about VMAF (such as t
 | `video_info.py` | Uses FFprobe to inspect streams, duration, frame rate, resolution, HDR format, frame count, and video bitrate. |
 | `results.py` | The rows of the results table, terminal printing (`-P`), and CSV/JSON exports (`--csv`, `--json`). |
 | `report.py` | Writes the self-contained HTML report (`report.html`). |
-| `graphs.py` | Plots the per-frame graphs, Mean VMAF bar graph, and Video Bitrate vs Mean VMAF graph for the report. |
+| `graphs.py` | Plots the per-frame graphs and the Mean VMAF bar graph for the report. |
 | `utils.py` | Logging and formatting helpers. |
 | `tests.py` | The unit and end-to-end tests. See [Running the Tests](#running-the-tests). |
 | `benchmarks/` | Micro-benchmark scripts and recorded results (`benchmarks/RESULTS.md`). |

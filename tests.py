@@ -781,7 +781,6 @@ class TestEndToEnd(unittest.TestCase):
             "Reference Video",
             "Only the first 1s was used.",
             "VMAF (1% Low)",
-            "Bitrate vs Mean VMAF",
             "PSNR (Y)",
             "PSNR (Y) and SSIM (Y) are calculated from the luma (brightness) channel only.",
         )
@@ -833,7 +832,7 @@ class TestEndToEnd(unittest.TestCase):
         """--neg-model works with --csv and --json export."""
         self.run_vqm("-p", "crf", "-v", "35", "40", "-t", "1", "--neg-model", "--csv", "--json")
         self.assert_scores("libx264_crf_35", ["vmaf", "psnr_y", "float_ssim"])
-        self.assert_report("vmaf_v0.6.1neg.json", "Bitrate vs Mean VMAF")
+        self.assert_report("vmaf_v0.6.1neg.json")
 
         csv_path = self.output_folder / "results.csv"
         json_path = self.output_folder / "results.json"
@@ -876,7 +875,6 @@ class TestEndToEnd(unittest.TestCase):
             "libx264: -preset ultrafast -crf 35",
             "libx265: -preset ultrafast -crf 35",
             "Transcoded with: libx264, libx265",
-            "Bitrate vs Mean VMAF",
         )
 
     def test_rotated_video(self):
