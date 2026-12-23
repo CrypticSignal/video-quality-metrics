@@ -1,12 +1,18 @@
 """Optional ways of creating a shorter reference video, so that the program runs faster."""
 
 import json
+import os
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from utils import exit_program, line, log
-from video_info import get_duration, probe
+from video_info import get_duration, get_hdr_format, get_video_stream, probe
+
+# Pixel formats that FFmpeg's built-in UtVideo encoder supports losslessly.
+UTVIDEO_PIXEL_FORMATS = {"yuv420p", "yuv422p", "yuv444p", "gbrp", "gbrap"}
+UTVIDEO_COLOR_SPACES = {None, "bt709", "bt470bg", "smpte170m"}
 
 
 def run_ffmpeg_quietly(options: list[str]) -> None:
@@ -15,6 +21,37 @@ def run_ffmpeg_quietly(options: list[str]) -> None:
         subprocess.run(["ffmpeg", "-loglevel", "error", "-stats", "-y", *options], check=True)
     except subprocess.CalledProcessError:
         exit_program("FFmpeg failed. Its error message is above.")
+
+
+def overview_codec_options(info: dict) -> list[str]:
+    """Return fast lossless FFmpeg video encoder options suitable for Overview Mode clips.
+
+    Uses UtVideo for standard 8-bit SDR pixel formats (much faster to encode and decode than FFV1,
+    which speeds up both overview creation and every subsequent transcode/libvmaf pass), and falls
+    back to multithreaded FFV1 for 10-bit/12-bit, HDR, full-range, or other pixel formats.
+    """
+    video_stream = get_video_stream(info) or {}
+    pix_fmt = video_stream.get("pix_fmt")
+    width = video_stream.get("width") or 0
+    height = video_stream.get("height") or 0
+    color_space = video_stream.get("color_space")
+    color_range = video_stream.get("color_range")
+    if (
+        pix_fmt in UTVIDEO_PIXEL_FORMATS
+        and width > 0
+        and height > 0
+        and width % 2 == 0
+        and height % 2 == 0
+        and get_hdr_format(info) is None
+        and color_space in UTVIDEO_COLOR_SPACES
+        and color_range != "pc"
+    ):
+        return ["-c:V", "utvideo"]
+
+    # FFV1 is lossless for virtually all pixel formats (including 10-bit/12-bit HDR and RGB).
+    # Level 3 with 16 slices enables multithreading, and Golomb-Rice (-coder 0) is faster to
+    # encode and decode than the default range coder.
+    return ["-c:V", "ffv1", "-level", "3", "-coder", "0", "-slices", "16"]
 
 
 def cut_video(
@@ -74,19 +111,54 @@ def _overview_matches(
         return False
 
 
+def _extract_overview_clip(
+    video_path: str,
+    start_seconds: int,
+    clip_length: int,
+    codec_options: list[str],
+    output_path: Path,
+) -> None:
+    """Extract one lossless overview clip without interleaving console progress output."""
+    result = subprocess.run(
+        [
+            "ffmpeg",
+            "-loglevel",
+            "error",
+            "-nostats",
+            "-y",
+            "-ss",
+            str(start_seconds),
+            "-i",
+            video_path,
+            "-map",
+            "0:V:0",
+            "-t",
+            str(clip_length),
+            *codec_options,
+            str(output_path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.strip() or "FFmpeg failed while creating an overview clip."
+        raise RuntimeError(detail)
+
+
 def create_overview_video(
     video_path: str,
     output_folder: Path,
     interval: int,
     clip_length: int,
     skip_existing: bool = False,
+    info: dict | None = None,
 ) -> Path:
     """Create a lossless overview video.
 
     This is done by taking a clip_length seconds long clip every interval seconds
     and concatenating the clips.
     """
-    # The clips are FFV1, which most containers (e.g. MP4 and WebM) do not support, so use MKV.
+    # The clips are UtVideo or FFV1, which most containers (e.g. MP4/WebM) do not support, so use MKV.
     overview_video = output_folder / "Overview_Video.mkv"
     settings_path = output_folder / "overview_settings.json"
     expected_settings = {"interval": interval, "clip_length": clip_length}
@@ -97,7 +169,8 @@ def create_overview_video(
         log.info(f"{overview_video} exists with matching settings. Skipping overview creation.")
         return overview_video
 
-    duration = get_duration(probe(video_path))
+    video_info = info if info is not None else probe(video_path)
+    duration = get_duration(video_info)
     if interval > duration:
         exit_program(f"The interval ({interval}s) may not be longer than the video ({duration}s).")
     if clip_length > duration:
@@ -105,6 +178,7 @@ def create_overview_video(
             f"The clip length ({clip_length}s) may not be longer than the video ({duration}s)."
         )
 
+    codec_options = overview_codec_options(video_info)
     clips_folder = output_folder / "clips"
     clips_folder.mkdir(exist_ok=True)
     tmp_path = overview_video.with_name(f"{overview_video.stem}.tmp{overview_video.suffix}")
@@ -116,30 +190,51 @@ def create_overview_video(
     try:
         # Clips start at 0s, interval s, 2 * interval s, etc., as long as the whole clip fits.
         clip_count = int((duration - clip_length) // interval) + 1
-        for clip_number in range(1, clip_count + 1):
-            clip_name = f"clip{clip_number}.mkv"
-            clip_names.append(clip_name)
-            log.info(f"Creating clip {clip_number} of {clip_count}...")
-            run_ffmpeg_quietly(
-                [
-                    "-ss",
-                    str((clip_number - 1) * interval),
-                    "-i",
-                    video_path,
-                    "-map",
-                    "0:V:0",
-                    "-t",
-                    str(clip_length),
-                    # FFV1 is lossless for far more pixel formats than x264's -crf 0 (e.g. RGB and
-                    # 12-bit video), and is much faster to encode. Every frame is a keyframe, so the
-                    # clips can be concatenated without re-encoding. Level 3 allows multithreading.
-                    "-c:V",
-                    "ffv1",
-                    "-level",
-                    "3",
-                    str(clips_folder / clip_name),
+        clip_jobs = [
+            (clip_number, (clip_number - 1) * interval, f"clip{clip_number}.mkv")
+            for clip_number in range(1, clip_count + 1)
+        ]
+        clip_names = [clip_name for _, _, clip_name in clip_jobs]
+
+        # Extract multiple clips concurrently (capped at 4 workers to avoid disk seek thrashing).
+        max_workers = min(clip_count, os.cpu_count() or 1, 4)
+        if max_workers <= 1:
+            for clip_number, start_seconds, clip_name in clip_jobs:
+                log.info(f"Creating clip {clip_number} of {clip_count}...")
+                try:
+                    _extract_overview_clip(
+                        video_path,
+                        start_seconds,
+                        clip_length,
+                        codec_options,
+                        clips_folder / clip_name,
+                    )
+                except RuntimeError as error:
+                    exit_program(str(error))
+        else:
+            log.info(f"Extracting {clip_count} clips using {max_workers} parallel workers...")
+            completed = 0
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = [
+                    executor.submit(
+                        _extract_overview_clip,
+                        video_path,
+                        start_seconds,
+                        clip_length,
+                        codec_options,
+                        clips_folder / clip_name,
+                    )
+                    for _, start_seconds, clip_name in clip_jobs
                 ]
-            )
+                try:
+                    for future in as_completed(futures):
+                        future.result()
+                        completed += 1
+                        log.info(f"Created clip {completed} of {clip_count}...")
+                except RuntimeError as error:
+                    for pending in futures:
+                        pending.cancel()
+                    exit_program(str(error))
 
         # FFmpeg's concat demuxer reads the list of clips from a text file.
         clips_list = clips_folder / "clips.txt"
