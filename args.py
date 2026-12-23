@@ -61,7 +61,7 @@ general_args.add_argument(
 general_args.add_argument(
     "--disable-ssim",
     action="store_true",
-    help="Disable SSIM calculation.",
+    help="Disable SSIM calculation (noticeably speeds up libvmaf if only VMAF/PSNR is needed).",
 )
 
 general_args.add_argument(

@@ -177,7 +177,7 @@ options:
 
 General Arguments:
   --disable-psnr        Disable PSNR calculation.
-  --disable-ssim        Disable SSIM calculation.
+  --disable-ssim        Disable SSIM calculation (noticeably speeds up libvmaf if only VMAF/PSNR is needed).
   -dp DECIMAL_PLACES, --decimal-places DECIMAL_PLACES
                         The number of decimal places to use for the data in the table
   -i INPUT_VIDEO, --input-video INPUT_VIDEO

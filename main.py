@@ -176,10 +176,11 @@ def video_row(
     info: dict,
     args: Namespace,
     reference_size: int | None = None,
+    scan_packets: bool = True,
 ) -> tuple[ResultRow, int | None]:
     """Return the table row of a video (without quality metrics) and its video packet count."""
     bitrate, bitrate_source, frame_count = get_video_bitrate_and_frames(
-        video_path, info, args.decimal_places
+        video_path, info, args.decimal_places, scan_packets=scan_packets
     )
     row = ResultRow(
         label,
@@ -257,15 +258,18 @@ def quality_metrics_settings(args: Namespace) -> dict:
     }
 
 
-def save_settings(json_path: Path, settings: dict) -> dict:
-    """Add the settings used to calculate the quality metrics to libvmaf's JSON log.
+def settings_path_for(json_path: Path) -> Path:
+    """Return the sidecar file path that stores the settings used for json_path."""
+    return json_path.with_name("vqm_settings.json")
 
-    Returns the parsed JSON data so the caller doesn't need to parse the file a second time.
+
+def save_settings(json_path: Path, settings: dict) -> None:
+    """Save the quality metrics settings in a small sidecar file next to libvmaf's JSON log.
+
+    Writing a tiny sidecar file avoids re-serializing and rewriting libvmaf's potentially
+    multi-megabyte per-frame JSON log just to store metadata.
     """
-    data = json.loads(json_path.read_text(encoding="utf-8"))
-    data[SETTINGS_KEY] = settings
-    json_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    return data
+    settings_path_for(json_path).write_text(json.dumps(settings, indent=2), encoding="utf-8")
 
 
 def load_reusable_scores(
@@ -282,6 +286,23 @@ def load_reusable_scores(
         return None, "it is older than the transcoded video"
     if reference_video is not None and json_mtime <= Path(reference_video).stat().st_mtime:
         return None, "it is older than the reference video"
+
+    # Check the small sidecar file first so mismatched settings are rejected without parsing
+    # libvmaf's entire per-frame JSON log. Fall back to the embedded key for backwards compatibility.
+    sidecar_path = settings_path_for(json_path)
+    if sidecar_path.exists():
+        try:
+            saved_settings = json.loads(sidecar_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None, "it could not be read"
+        if saved_settings != settings:
+            return None, "it was calculated with different settings"
+        try:
+            data = json.loads(json_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None, "it could not be read"
+        return data, None
+
     try:
         data = json.loads(json_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -311,8 +332,12 @@ def warn_if_mismatched(
     reference_frame_count: int | None,
     reference_resolution: tuple[int, int] | None,
     args: Namespace,
-) -> None:
-    """Warn if the transcode's frame count or resolution differs from the reference video's."""
+    transcoded_info: dict | None = None,
+) -> tuple[int, int] | None:
+    """Warn if the transcode's frame count or resolution differs from the reference video's.
+
+    Returns the transcoded video's decoded (width, height), or None if it couldn't be determined.
+    """
     # libvmaf compares the frames in order, so a frame that was dropped or duplicated when
     # transcoding means that every frame after it is compared against the wrong frame.
     frame_count = (
@@ -329,7 +354,7 @@ def warn_if_mismatched(
     # The transcode is scaled to the reference's resolution so that libvmaf can compare them.
     # This is expected if the transcode was scaled on purpose, but it also happens if e.g. the
     # reference was cropped with -vf and the transcode wasn't, which makes the scores meaningless.
-    resolution = get_resolution(transcoded_video)
+    resolution = get_resolution(transcoded_video, info=transcoded_info)
     if reference_resolution and resolution and resolution != reference_resolution:
         log.warning(
             f"Warning: {transcoded_video} is {resolution[0]}x{resolution[1]} but the reference "
@@ -339,6 +364,7 @@ def warn_if_mismatched(
             "are calculated. If you didn't intend to change the resolution, check that the "
             "same filters were applied to the transcode (e.g. with --output-options)."
         )
+    return resolution
 
 
 def compute_shared_y_limits(metric: str, all_scores: list[float]) -> tuple[float, float]:
@@ -385,8 +411,13 @@ def run_comparison(
     )
     row.encoder = comparison.encoder
     row.transcode_time = transcode_time
-    warn_if_mismatched(
-        transcoded_video, transcoded_frame_count, reference_frame_count, reference_resolution, args
+    transcoded_resolution = warn_if_mismatched(
+        transcoded_video,
+        transcoded_frame_count,
+        reference_frame_count,
+        reference_resolution,
+        args,
+        transcoded_info=transcoded_info,
     )
 
     # The scores are only reused if they were calculated after the video and reference were last
@@ -402,21 +433,22 @@ def run_comparison(
         else:
             log.info(f"Not reusing {json_path} because {reason}.")
     if metrics_data is None:
-        calculate_quality_metrics(
-            reference_video, transcoded_video, json_path, reference_resolution, args
+        scale_distorted = (
+            transcoded_resolution is None or transcoded_resolution != reference_resolution
         )
-        metrics_data = save_settings(json_path, settings)
+        calculate_quality_metrics(
+            reference_video,
+            transcoded_video,
+            json_path,
+            reference_resolution,
+            args,
+            scale_distorted=scale_distorted,
+        )
+        save_settings(json_path, settings)
 
     frame_numbers, scores = read_per_frame_scores(json_path, metrics, data=metrics_data)
     for metric in metrics:
         row.mean_scores[metric] = fmean(scores[metric])
-        row.per_frame_graphs[metric] = plot_per_frame_graph(
-            metric,
-            frame_numbers,
-            scores[metric],
-            f"{row.mean_scores[metric]:.{args.decimal_places}f}",
-            args.n_subsample,
-        )
 
     vmaf_scores = scores["VMAF"]
     row.vmaf_low = percentile(vmaf_scores, 1)
@@ -497,7 +529,16 @@ def process_video(
     info = probe(input_video)
     if get_video_stream(info) is None:
         exit_program(f"{input_video} does not contain a video stream.")
-    original_row, original_frame_count = video_row("Original Video", input_video, info, args)
+    # When -t or --interval will create a shorter reference video, avoid scanning every packet of
+    # the potentially huge original file just to report its bitrate in the Original Video row.
+    will_shorten_reference = bool(args.transcode_length or args.interval)
+    original_row, original_frame_count = video_row(
+        "Original Video",
+        input_video,
+        info,
+        args,
+        scan_packets=not will_shorten_reference,
+    )
     rows = [original_row]
     log.info(f"Frame rate: {get_frame_rate(info)} FPS")
     for stream in info["streams"]:
@@ -531,6 +572,7 @@ def process_video(
             args.interval,
             clip_length,
             skip_existing=args.skip_transcoding,
+            info=info,
         )
 
     if reference_video != input_video:
@@ -543,6 +585,7 @@ def process_video(
         rows.append(reference_row)
         reference_size = reference_row.size
     else:
+        reference_info = info
         reference_frame_count = original_frame_count
         reference_size = original_row.size
 
@@ -568,7 +611,7 @@ def process_video(
             bitrate_vmaf_graph=bitrate_vmaf_graph,
         )
 
-    reference_resolution = get_resolution(reference_video, args.video_filters)
+    reference_resolution = get_resolution(reference_video, args.video_filters, info=reference_info)
     log.info(f"Comparing: {', '.join(c.label for c in comparisons)}")
     transcode_data: list[tuple[ResultRow, list[int], dict[str, list[float]]]] = []
     for comparison in comparisons:
@@ -587,20 +630,26 @@ def process_video(
         # Write the results after each comparison so that they are kept if the program stops.
         write_results()
 
-    # Re-plot per-frame graphs with shared y-axis bounds so transcodes are directly comparable.
-    if len(transcode_data) >= 2:
-        for metric in metrics:
-            all_scores = [score for _, _, scores in transcode_data for score in scores[metric]]
-            y_limits = compute_shared_y_limits(metric, all_scores)
-            for row, frame_numbers, scores in transcode_data:
-                row.per_frame_graphs[metric] = plot_per_frame_graph(
-                    metric,
-                    frame_numbers,
-                    scores[metric],
-                    f"{row.mean_scores[metric]:.{args.decimal_places}f}",
-                    args.n_subsample,
-                    y_limits=y_limits,
-                )
+    # Plot per-frame graphs in a single pass once all comparisons finish, using shared y-axis
+    # bounds when comparing 2+ transcodes so curves are directly comparable without plotting twice.
+    use_shared_y = len(transcode_data) >= 2
+    for metric in metrics:
+        y_limits = (
+            compute_shared_y_limits(
+                metric, [score for _, _, scores in transcode_data for score in scores[metric]]
+            )
+            if use_shared_y
+            else None
+        )
+        for row, frame_numbers, scores in transcode_data:
+            row.per_frame_graphs[metric] = plot_per_frame_graph(
+                metric,
+                frame_numbers,
+                scores[metric],
+                f"{row.mean_scores[metric]:.{args.decimal_places}f}",
+                args.n_subsample,
+                y_limits=y_limits,
+            )
 
     transcodes = [row for row in rows if row.is_transcode]
     mean_vmaf_graph = plot_mean_vmaf_graph(

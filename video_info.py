@@ -58,17 +58,55 @@ def get_hdr_format(info: dict) -> str | None:
     return HDR_FORMATS.get(video_stream.get("color_transfer"))
 
 
+def _get_display_rotation(video_stream: dict) -> float:
+    """Return the video stream's display rotation in degrees (0 if not rotated)."""
+    for side_data in video_stream.get("side_data_list", []):
+        rotation = side_data.get("rotation")
+        if rotation is not None:
+            try:
+                return float(rotation)
+            except (TypeError, ValueError):
+                pass
+    rotate_tag = video_stream.get("tags", {}).get("rotate")
+    if rotate_tag is not None:
+        try:
+            return float(rotate_tag)
+        except (TypeError, ValueError):
+            pass
+    return 0.0
+
+
+def get_resolution_from_info(info: dict) -> tuple[int, int] | None:
+    """Return the decoded (width, height) from FFprobe info, accounting for display rotation."""
+    video_stream = get_video_stream(info)
+    if not video_stream:
+        return None
+    width = video_stream.get("width")
+    height = video_stream.get("height")
+    if not (isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0):
+        return None
+    if abs(round(_get_display_rotation(video_stream))) % 180 == 90:
+        return (height, width)
+    return (width, height)
+
+
 def get_resolution(
-    video_path: str | Path, video_filters: str | None = None
+    video_path: str | Path, video_filters: str | None = None, info: dict | None = None
 ) -> tuple[int, int] | None:
     """Return the resolution of the video's frames as FFmpeg decodes them, after the filters
     (if any) are applied to them, e.g. a crop.
 
-    This is the resolution that libvmaf sees. It can differ from the resolution that FFprobe
-    reports, e.g. FFmpeg rotates a phone video that is stored as 1920x1080 with a rotation of
-    90 degrees, so its frames are 1080x1920. Returns None if it can't be found, e.g. because a
-    filter is invalid.
+    This is the resolution that libvmaf sees. It can differ from the raw coded dimensions that
+    FFprobe reports, e.g. FFmpeg rotates a phone video that is stored as 1920x1080 with a rotation
+    of 90 degrees, so its frames are 1080x1920. When no video_filters are applied and FFprobe info
+    is provided, the rotated dimensions are read directly from info without spawning FFmpeg.
+    Returns None if it can't be found, e.g. because a filter is invalid.
     """
+    if not video_filters and info is not None:
+        resolution = get_resolution_from_info(info)
+        if resolution is not None:
+            return resolution
+
     # The showinfo filter logs each frame's size, e.g. " s:1920x800 ".
     result = subprocess.run(
         [
@@ -139,13 +177,17 @@ def get_frame_rate(info: dict) -> str:
 
 
 def get_video_bitrate_and_frames(
-    video_path: str | Path, info: dict, decimal_places: int
+    video_path: str | Path,
+    info: dict,
+    decimal_places: int,
+    scan_packets: bool = True,
 ) -> tuple[float | None, str | None, int | None]:
     """Return the video bitrate (bps), how it was found, and the video packet count.
 
     Scanning the packets once gives both the total packet size (for bitrate) and the frame count,
-    avoiding a second full-file FFprobe pass. Falls back to metadata if packet sizes aren't
-    available.
+    avoiding a second full-file FFprobe pass. Set scan_packets=False to use container/stream
+    metadata without reading the whole file (e.g. for the original video when -t or --interval
+    will create a shorter reference video).
     """
     duration = get_duration(info)
     streams = info["streams"]
@@ -159,7 +201,7 @@ def get_video_bitrate_and_frames(
         return bitrate, f"confidence = {confidence}, method = {method}", frame_count
 
     # Method 1: Total size of the video packets divided by the duration.
-    if duration > 0:
+    if scan_packets and duration > 0:
         log.info(f"Calculating the video bitrate of {video_path} from its packet sizes...")
         total_bytes, packet_count = scan_video_packets(video_path, duration)
         if packet_count > 0:
@@ -220,19 +262,22 @@ def scan_video_packets(video_path: str | Path, duration: float) -> tuple[int, in
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as process:
         assert process.stdout is not None
         for output_line in process.stdout:
-            parts = output_line.strip().split(",")
-            if len(parts) < 2:
+            pts_time, sep, rest = output_line.partition(",")
+            if not sep:
                 continue
-            pts_time, size = parts[0], parts[1]
+            size = rest.partition(",")[0].strip()
             if size.isdigit():
                 total_bytes += int(size)
                 packet_count += 1
 
-            if perf_counter() - last_progress_update >= 1:
-                try:
-                    log.info(f"Progress: {min(float(pts_time) / duration, 1):.1%}")
-                except ValueError:
-                    pass
-                last_progress_update = perf_counter()
+                # Only poll the clock periodically so large videos don't do a syscall per frame.
+                if packet_count & 1023 == 0:
+                    now = perf_counter()
+                    if now - last_progress_update >= 1:
+                        try:
+                            log.info(f"Progress: {min(float(pts_time) / duration, 1):.1%}")
+                        except ValueError:
+                            pass
+                        last_progress_update = now
 
     return total_bytes, packet_count
