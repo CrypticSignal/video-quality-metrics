@@ -71,7 +71,7 @@ def get_columns(first_column: str, metrics: list[str], decimal_places: int) -> l
         if metric == "VMAF":
             metric_columns.append(
                 Column(
-                    "VMAF (1% Low)",
+                    "VMAF (1st Percentile)",
                     lambda row: row.vmaf_low,
                     lambda row: number(row.vmaf_low),
                     highlight_highest=True,
@@ -216,8 +216,9 @@ def print_results(
     """Print the results and the notes underneath them in the terminal."""
     columns = get_columns(first_column, metrics, decimal_places)
     table = Table(
-        caption=f"{'/'.join(metrics)} values are the mean of the per-frame scores "
-        "(VMAF (1% Low) is the 1st percentile). The best values are in green.",
+        caption=f"{'/'.join(metrics)} values are the mean of the per-frame scores. "
+        "VMAF (1st Percentile) is the score at or below which the worst 1% of frames fall "
+        "(99% of frames scored at or above it). The best values are in green.",
         caption_justify="left",
     )
     for index, column in enumerate(columns):

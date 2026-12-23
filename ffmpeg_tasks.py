@@ -175,9 +175,9 @@ def build_quality_metrics_command(
     )
 
     features = []
-    if not args.disable_psnr:
+    if args.psnr:
         features.append("name=psnr")
-    if not args.disable_ssim:
+    if args.ssim:
         features.append("name=float_ssim")
     if features:
         vmaf_options += f":feature={'|'.join(features)}"

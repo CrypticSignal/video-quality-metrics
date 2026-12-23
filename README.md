@@ -1,5 +1,5 @@
 # Video Quality Metrics (VQM)
-VQM will compare the VMAF, SSIM and PSNR achieved with different values of the specified encoder parameter.
+VQM compares the VMAF (and optionally PSNR and SSIM) achieved with different values of the specified encoder parameter.
 
 # Quick Links
 - [What does VQM produce?](#what-does-vqm-produce)
@@ -17,10 +17,10 @@ VQM will compare the VMAF, SSIM and PSNR achieved with different values of the s
 VQM produces a self-contained HTML report named `report.html`, which you can open in any web browser (when VQM finishes, it prints the path of the report). You can download and open [`example_report/report.html`](example_report/report.html) to see a real report generated from `ForBiggerFun.mp4`.
 
 The report contains:
-- A table of the results (see below). The highest VMAF, VMAF (1% Low), PSNR (Y) and SSIM (Y) values are highlighted in green, and you can click a column's heading to sort the transcodes by it.
+- A table of the results (see below). The highest VMAF, VMAF (1st Percentile), and (when enabled) PSNR (Y) and SSIM (Y) values are highlighted in green, and you can click a column's heading to sort the transcodes by it.
 - Notes underneath the table, such as the codec of the original video, the encoder(s) used to transcode it, the VMAF model and the FFmpeg options used.
 - A bar graph of the mean VMAF achieved with each encoder parameter value or combination.
-- Graphs of the per-frame VMAF, PSNR (Y) and SSIM (Y) of each transcode, using shared y-axis bounds per metric for direct comparison. Each transcode's graphs can be expanded by clicking its name (which also shows Mean, 1% Low, Min and Harmonic Mean VMAF).
+- Graphs of the per-frame VMAF (and, when enabled with `--psnr` / `--ssim`, PSNR (Y) and SSIM (Y)) of each transcode, using shared y-axis bounds per metric for direct comparison. Each transcode's graphs can be expanded by clicking its name (which also shows Mean, 1st Percentile, Min and Harmonic Mean VMAF).
 
 The graphs are embedded in the report, so `report.html` is a single file that you can share. You can also pass `--csv` and/or `--json` to save machine-readable `results.csv` / `results.json` files in the output folder.
 
@@ -30,11 +30,11 @@ The table contains the following for the original video and each value of the sp
 - Size of the video (and percentage of the reference video's size for transcodes)
 - Video bitrate
 - Mean [Video Multimethod Assessment Fusion (VMAF)](https://github.com/Netflix/vmaf)
-- VMAF (1% Low) — the 1st percentile per-frame VMAF score, highlighting quality dips
-- Mean Peak Signal-to-Noise-Ratio (PSNR)
-- Mean Structural Similarity Index (SSIM)
+- VMAF (1st Percentile) — the score at or below which the worst 1% of frames fall (99% of frames scored at or above it)
+- Mean Peak Signal-to-Noise-Ratio (PSNR) — optional, enabled with `--psnr`
+- Mean Structural Similarity Index (SSIM) — optional, enabled with `--ssim`
 
-PSNR and SSIM are calculated from the luma (brightness) channel only, so they are labelled "PSNR (Y)" and "SSIM (Y)". VMAF also only uses the luma.
+Only VMAF is calculated by default for faster `libvmaf` execution (see [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md)). When enabled, PSNR and SSIM are calculated from the luma (brightness) channel only, so they are labelled "PSNR (Y)" and "SSIM (Y)". VMAF also only uses the luma.
 
 Audio is stream-copied by default (`-c:a copy`) so transcode timing and output sizes reflect video encoding rather than audio re-encoding; you can override this via `--output-options` (e.g. `--output-options="-an"` or `--output-options="-c:a aac -b:a 128k"`).
 
@@ -44,23 +44,23 @@ If you use the `-t` argument or Overview Mode, the table also contains a row for
 
 If you also pass `-P` / `--print`, the same table is printed in the terminal. Here's the terminal output from the same run that generated [`example_report/report.html`](example_report/report.html):
 ```
-┏━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━┓
-┃ preset         ┃ Time Taken (s) ┃               Size ┃ Video Bitrate ┃   VMAF ┃ VMAF (1% Low) ┃ PSNR (Y) ┃ SSIM (Y) ┃
-┡━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━┩
-│ Original Video │              - │          12.917 MB │    1.526 Mbps │      - │             - │        - │        - │
-├────────────────┼────────────────┼────────────────────┼───────────────┼────────┼───────────────┼──────────┼──────────┤
-│ veryslow       │        108.116 │  11.654 MB (90.2%) │    1.355 Mbps │ 97.359 │        91.691 │   47.661 │    0.997 │
-│ slower         │         57.125 │  12.478 MB (96.6%) │    1.465 Mbps │ 97.408 │        91.729 │   47.839 │    0.998 │
-│ slow           │         32.789 │  12.376 MB (95.8%) │    1.452 Mbps │ 97.324 │        91.772 │   47.769 │    0.998 │
-│ medium         │         25.147 │  12.796 MB (99.1%) │    1.508 Mbps │ 97.484 │        92.014 │   47.923 │    0.998 │
-│ fast           │         20.627 │ 13.317 MB (103.1%) │    1.577 Mbps │ 97.451 │        91.787 │   47.999 │    0.998 │
-│ faster         │         15.914 │ 13.164 MB (101.9%) │    1.556 Mbps │ 97.247 │        91.181 │   47.958 │    0.998 │
-│ veryfast       │         11.125 │  11.717 MB (90.7%) │    1.364 Mbps │ 95.410 │        86.751 │   46.589 │    0.997 │
-│ superfast      │          7.530 │ 16.398 MB (126.9%) │    1.987 Mbps │ 96.817 │        90.920 │   47.418 │    0.997 │
-│ ultrafast      │          4.263 │ 24.643 MB (190.8%) │    3.085 Mbps │ 97.989 │        91.922 │   46.303 │    0.996 │
-└────────────────┴────────────────┴────────────────────┴───────────────┴────────┴───────────────┴──────────┴──────────┘
-VMAF/PSNR (Y)/SSIM (Y) values are the mean of the per-frame scores (VMAF (1% Low) is the 1st percentile). The best
-values are in green.
+┏━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ preset         ┃ Time Taken (s) ┃               Size ┃ Video Bitrate ┃   VMAF ┃ VMAF (1st Percentile) ┃
+┡━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━┩
+│ Original Video │              - │          12.917 MB │    1.526 Mbps │      - │                     - │
+├────────────────┼────────────────┼────────────────────┼───────────────┼────────┼───────────────────────┤
+│ veryslow       │        136.191 │  11.654 MB (90.2%) │    1.355 Mbps │ 97.359 │                91.691 │
+│ slower         │         81.228 │  12.478 MB (96.6%) │    1.465 Mbps │ 97.408 │                91.729 │
+│ slow           │         40.013 │  12.376 MB (95.8%) │    1.452 Mbps │ 97.324 │                91.772 │
+│ medium         │         27.944 │  12.796 MB (99.1%) │    1.508 Mbps │ 97.484 │                92.014 │
+│ fast           │         24.777 │ 13.317 MB (103.1%) │    1.577 Mbps │ 97.451 │                91.787 │
+│ faster         │         18.474 │ 13.164 MB (101.9%) │    1.556 Mbps │ 97.247 │                91.181 │
+│ veryfast       │         13.407 │  11.717 MB (90.7%) │    1.364 Mbps │ 95.410 │                86.751 │
+│ superfast      │          8.722 │ 16.398 MB (126.9%) │    1.987 Mbps │ 96.817 │                90.920 │
+│ ultrafast      │          5.024 │ 24.643 MB (190.8%) │    3.085 Mbps │ 97.989 │                91.922 │
+└────────────────┴────────────────┴────────────────────┴───────────────┴────────┴───────────────────────┘
+VMAF values are the mean of the per-frame scores. VMAF (1st Percentile) is the score at or below which
+the worst 1% of frames fall (99% of frames scored at or above it). The best values are in green.
 Video bitrate confidence = high, method = video packet sizes
 Original File: ForBiggerFun.mp4
 Original video codec: h264
@@ -68,7 +68,6 @@ Transcoded with: libx264
 FFmpeg output options: None
 VMAF model: vmaf_v0.6.1.json
 libvmaf n_subsample: 1
-PSNR (Y) and SSIM (Y) are calculated from the luma (brightness) channel only.
 ```
 _Command used: `python main.py -i ForBiggerFun.mp4 -e libx264 -p preset -v veryslow slower slow medium fast faster veryfast superfast ultrafast -P`_
 
@@ -137,16 +136,16 @@ python main.py -i "ForBiggerFun.mp4" -e libx265 -c "preset slow crf 24,preset me
 ```
 The table produced (in `report.html` and, with `-P`, in the terminal) will look something like this:
 ```
-┏━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━┓
-┃ Combination            ┃ Time Taken (s) ┃              Size ┃ Video Bitrate ┃   VMAF ┃ VMAF (1% Low) ┃ PSNR (Y) ┃ SSIM (Y) ┃
-┡━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━┩
-│ Original Video         │              - │         12.917 MB │    1.526 Mbps │      - │             - │        - │        - │
-├────────────────────────┼────────────────┼───────────────────┼───────────────┼────────┼───────────────┼──────────┼──────────┤
-│ -preset slow -crf 24   │        129.134 │  9.783 MB (75.7%) │    1.106 Mbps │ 97.707 │        92.909 │   47.689 │    0.997 │
-│ -preset medium -crf 23 │        105.486 │ 10.023 MB (77.6%) │    1.138 Mbps │ 97.076 │        91.121 │   47.385 │    0.997 │
-└────────────────────────┴────────────────┴───────────────────┴───────────────┴────────┴───────────────┴──────────┴──────────┘
-VMAF/PSNR (Y)/SSIM (Y) values are the mean of the per-frame scores (VMAF (1% Low) is the 1st percentile). The best values are
-in green.
+┏━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Combination            ┃ Time Taken (s) ┃              Size ┃ Video Bitrate ┃   VMAF ┃ VMAF (1st Percentile) ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━┩
+│ Original Video         │              - │         12.917 MB │    1.526 Mbps │      - │                     - │
+├────────────────────────┼────────────────┼───────────────────┼───────────────┼────────┼───────────────────────┤
+│ -preset slow -crf 24   │        129.134 │  9.783 MB (75.7%) │    1.106 Mbps │ 97.707 │                92.909 │
+│ -preset medium -crf 23 │        105.486 │ 10.023 MB (77.6%) │    1.138 Mbps │ 97.076 │                91.121 │
+└────────────────────────┴────────────────┴───────────────────┴───────────────┴────────┴───────────────────────┘
+VMAF values are the mean of the per-frame scores. VMAF (1st Percentile) is the score at or below which
+the worst 1% of frames fall (99% of frames scored at or above it). The best values are in green.
 ```
 The report will also contain a graph comparing each combination:
 
@@ -159,26 +158,25 @@ The report will also contain a graph comparing each combination:
 You can see a list of the available arguments with `python main.py -h`:
 
 ```
-usage: main.py [-h] [--version] [--disable-psnr] [--disable-ssim]
-               [-dp DECIMAL_PLACES] -i INPUT_VIDEO [-t TRANSCODE_LENGTH]
-               [-o OUTPUT_FOLDER] [-vf VIDEO_FILTERS] [-sl] [-st]
-               [--delete-transcodes] [--csv] [--json] [--dry-run] [-d] [-P]
-               [--input-options INPUT_OPTIONS]
+usage: main.py [-h] [--version] [--psnr] [--ssim] [-dp DECIMAL_PLACES]
+               -i INPUT_VIDEO [-t TRANSCODE_LENGTH] [-o OUTPUT_FOLDER]
+               [-vf VIDEO_FILTERS] [-sl] [-st] [--delete-transcodes] [--csv]
+               [--json] [--dry-run] [-d] [-P] [--input-options INPUT_OPTIONS]
                [--output-options OUTPUT_OPTIONS] [--av1-cpu-used <0-8>]
                [-e ENCODER [ENCODER ...]] [-p PARAMETER]
                [-v VALUES [VALUES ...]] [-c COMBINATIONS] [-cl <1-60>]
                [--interval <1-600>] [-n <x>] [--n-threads N_THREADS]
                [--phone-model] [--4k-model] [--neg-model]
 
-Compare VMAF, PSNR (Y) and SSIM (Y) across FFmpeg encoder settings.
+Compare VMAF (and optionally PSNR (Y) and SSIM (Y)) across FFmpeg encoder settings.
 
 options:
   -h, --help            show this help message and exit
   --version             show program's version number and exit
 
 General Arguments:
-  --disable-psnr        Disable PSNR calculation.
-  --disable-ssim        Disable SSIM calculation (noticeably speeds up libvmaf if only VMAF/PSNR is needed).
+  --psnr                Also calculate PSNR (Y).
+  --ssim                Also calculate SSIM (Y) (noticeably slows down libvmaf).
   -dp DECIMAL_PLACES, --decimal-places DECIMAL_PLACES
                         The number of decimal places to use for the data in the table
   -i INPUT_VIDEO, --input-video INPUT_VIDEO
@@ -304,7 +302,7 @@ The source of the quoted text, plus additional information about VMAF (such as t
 | `args.py` | The command line arguments. |
 | `reference_video.py` | Optionally creates a shorter reference video (`-t` or Overview Mode). |
 | `ffmpeg_tasks.py` | The FFmpeg commands that transcode the video and run libvmaf. |
-| `metrics.py` | Reads per-frame scores from libvmaf's JSON log and computes summary stats (1% Low, harmonic mean). |
+| `metrics.py` | Reads per-frame scores from libvmaf's JSON log and computes summary stats (1st Percentile, harmonic mean). |
 | `video_info.py` | Uses FFprobe to inspect streams, duration, frame rate, resolution, HDR format, frame count, and video bitrate. |
 | `results.py` | The rows of the results table, terminal printing (`-P`), and CSV/JSON exports (`--csv`, `--json`). |
 | `report.py` | Writes the self-contained HTML report (`report.html`). |
