@@ -36,8 +36,16 @@ def get_duration(info: dict) -> float:
 
 
 def get_video_stream(info: dict) -> dict | None:
-    """Return the first video stream, or None if there isn't one."""
-    return next((stream for stream in info["streams"] if stream["codec_type"] == "video"), None)
+    """Return the first real video stream (excluding attached pictures), or None if there isn't one."""
+    return next(
+        (
+            stream
+            for stream in info.get("streams", [])
+            if stream.get("codec_type") == "video"
+            and not stream.get("disposition", {}).get("attached_pic")
+        ),
+        None,
+    )
 
 
 # The transfer characteristics that HDR video uses, as FFprobe names them.
@@ -117,40 +125,52 @@ def get_frame_rate(info: dict) -> str:
     video_stream = get_video_stream(info)
     if video_stream is None:
         return "N/A"
-    fraction = video_stream["r_frame_rate"]
-    return f"{fraction} ({float(Fraction(fraction)):.3f})"
+    for key in ("r_frame_rate", "avg_frame_rate"):
+        fraction = video_stream.get(key)
+        if not fraction:
+            continue
+        try:
+            fps = float(Fraction(fraction))
+        except (ValueError, ZeroDivisionError):
+            continue
+        if fps > 0:
+            return f"{fraction} ({fps:.3f})"
+    return "N/A"
 
 
-def get_video_bitrate(
+def get_video_bitrate_and_frames(
     video_path: str | Path, info: dict, decimal_places: int
-) -> tuple[float | None, str | None]:
-    """Return the video bitrate in bits per second and how it was found, e.g. (1526000,
-    "confidence = high, method = video packet sizes"). decimal_places is used for logging.
+) -> tuple[float | None, str | None, int | None]:
+    """Return the video bitrate (bps), how it was found, and the video packet count.
 
-    The most accurate method is tried first, falling back to less reliable methods. Both are
-    None if the bitrate couldn't be determined.
+    Scanning the packets once gives both the total packet size (for bitrate) and the frame count,
+    avoiding a second full-file FFprobe pass. Falls back to metadata if packet sizes aren't
+    available.
     """
     duration = get_duration(info)
     streams = info["streams"]
+    frame_count: int | None = None
 
-    def describe(bitrate: float, confidence: str, method: str) -> tuple[float, str]:
+    def describe(bitrate: float, confidence: str, method: str) -> tuple[float, str, int | None]:
         formatted_bitrate = format_si(bitrate, "bps", decimal_places)
         log.info(
             f"Video Bitrate: {formatted_bitrate} | Confidence: {confidence} | Method: {method}"
         )
-        return bitrate, f"confidence = {confidence}, method = {method}"
+        return bitrate, f"confidence = {confidence}, method = {method}", frame_count
 
     # Method 1: Total size of the video packets divided by the duration.
     if duration > 0:
         log.info(f"Calculating the video bitrate of {video_path} from its packet sizes...")
-        total_bytes = sum_video_packet_sizes(video_path, duration)
+        total_bytes, packet_count = scan_video_packets(video_path, duration)
+        if packet_count > 0:
+            frame_count = packet_count
         if total_bytes > 0:
             return describe(total_bytes * 8 / duration, "high", "video packet sizes")
 
-    # Method 2: The bitrate reported in the video stream's metadata.
-    for stream in streams:
-        if stream["codec_type"] == "video" and stream.get("bit_rate"):
-            return describe(int(stream["bit_rate"]), "medium", "video stream metadata")
+    # Method 2: The bitrate reported in the first real video stream's metadata.
+    video_stream = get_video_stream(info)
+    if video_stream and video_stream.get("bit_rate"):
+        return describe(int(video_stream["bit_rate"]), "medium", "video stream metadata")
 
     # Method 3: The container's overall bitrate minus the bitrate of any audio streams.
     container_bitrate = info["format"].get("bit_rate")
@@ -158,18 +178,26 @@ def get_video_bitrate(
         audio_bitrate = sum(
             int(stream["bit_rate"])
             for stream in streams
-            if stream["codec_type"] == "audio" and stream.get("bit_rate")
+            if stream.get("codec_type") == "audio" and stream.get("bit_rate")
         )
         video_bitrate = int(container_bitrate) - audio_bitrate
         if video_bitrate > 0:
             return describe(video_bitrate, "low", "container derived (minus audio)")
 
     log.info("Unable to determine the video bitrate.")
-    return None, None
+    return None, None, frame_count
 
 
-def sum_video_packet_sizes(video_path: str | Path, duration: float) -> int:
-    """Return the total size (in bytes) of the first video stream's packets."""
+def get_video_bitrate(
+    video_path: str | Path, info: dict, decimal_places: int
+) -> tuple[float | None, str | None]:
+    """Return the video bitrate in bits per second and how it was found."""
+    bitrate, source, _ = get_video_bitrate_and_frames(video_path, info, decimal_places)
+    return bitrate, source
+
+
+def scan_video_packets(video_path: str | Path, duration: float) -> tuple[int, int]:
+    """Return (total_bytes, packet_count) for the first video stream in a single FFprobe pass."""
     command = [
         "ffprobe",
         "-v",
@@ -184,15 +212,21 @@ def sum_video_packet_sizes(video_path: str | Path, duration: float) -> int:
     ]
 
     total_bytes = 0
+    packet_count = 0
     last_progress_update = perf_counter()
 
-    # Each line of output is "<pts_time>,<size>". This can take a while for long videos,
-    # so progress is logged every second.
+    # Each line of output starts with "<pts_time>,<size>" (some containers append extra side-data
+    # fields or a trailing comma). This can take a while for long videos, so log progress every 1s.
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as process:
+        assert process.stdout is not None
         for output_line in process.stdout:
-            pts_time, _, size = output_line.strip().partition(",")
+            parts = output_line.strip().split(",")
+            if len(parts) < 2:
+                continue
+            pts_time, size = parts[0], parts[1]
             if size.isdigit():
                 total_bytes += int(size)
+                packet_count += 1
 
             if perf_counter() - last_progress_update >= 1:
                 try:
@@ -201,4 +235,4 @@ def sum_video_packet_sizes(video_path: str | Path, duration: float) -> int:
                     pass
                 last_progress_update = perf_counter()
 
-    return total_bytes
+    return total_bytes, packet_count

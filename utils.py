@@ -3,6 +3,9 @@ import os
 import sys
 from typing import NoReturn
 
+# Update this whenever the program is changed.
+VERSION_DATE = "22nd December 2026"
+
 # The single logger used throughout the program.
 log = logging.getLogger("vqm")
 
@@ -11,9 +14,10 @@ def setup_logging() -> None:
     """Log to the terminal."""
     log.setLevel(logging.INFO)
 
-    terminal_handler = logging.StreamHandler()
-    terminal_handler.setFormatter(logging.Formatter("%(message)s"))
-    log.addHandler(terminal_handler)
+    if not log.handlers:
+        terminal_handler = logging.StreamHandler()
+        terminal_handler.setFormatter(logging.Formatter("%(message)s"))
+        log.addHandler(terminal_handler)
 
 
 def line() -> None:
