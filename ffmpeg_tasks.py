@@ -17,7 +17,12 @@ VMAF_MODELS_FOLDER = Path(__file__).parent / "vmaf_models"
 
 def vmaf_model_path(args: Namespace) -> Path:
     """Return the path of the VMAF model file to use."""
-    model_file = "vmaf_4k_v0.6.1.json" if args.four_k_model else "vmaf_v0.6.1.json"
+    if getattr(args, "four_k_model", False):
+        model_file = "vmaf_4k_v0.6.1.json"
+    elif getattr(args, "neg_model", False):
+        model_file = "vmaf_v0.6.1neg.json"
+    else:
+        model_file = "vmaf_v0.6.1.json"
     return VMAF_MODELS_FOLDER / model_file
 
 
@@ -71,50 +76,87 @@ def run_ffmpeg(command: list[str], message: str, args: Namespace) -> float:
     except FfmpegProcessError as error:
         # The error names the log file that contains FFmpeg's output.
         exit_program(str(error))
-    time_taken = round(perf_counter() - start_time, args.decimal_places)
+    time_taken = perf_counter() - start_time
 
     log.info(f"Time Taken: {time_taken:.{args.decimal_places}f}s")
     return time_taken
 
 
+def build_transcode_command(
+    reference_video: str | Path,
+    encoder: str,
+    encoder_options: list[str],
+    output_path: Path,
+    args: Namespace,
+) -> list[str]:
+    """Return the FFmpeg command to transcode reference_video with the given encoder options."""
+    extra_output = shlex.split(args.output_options) if args.output_options else []
+    user_options = extra_output + encoder_options
+
+    command = ["ffmpeg", "-y"]
+    if args.input_options:
+        command += shlex.split(args.input_options)
+    command += ["-i", str(reference_video)]
+
+    # Map only the first real video stream and optional audio unless the user specified -map,
+    # so incompatible subtitle/data/timecode tracks don't break MKV muxing.
+    if "-map" not in user_options:
+        command += ["-map", "0:V:0", "-map", "0:a?"]
+
+    command += ["-c:v", encoder]
+
+    # Copy audio by default so transcoding time and file size reflect video encoding rather than
+    # re-encoding audio to MKV's default codec. Users can override this with --output-options.
+    audio_flags = {"-an", "-c:a", "-acodec", "-codec:a"}
+    if not any(flag in audio_flags for flag in user_options):
+        command += ["-c:a", "copy"]
+
+    # Place libaom-av1 defaults before user options so --output-options or -p/-v can override them.
+    if encoder == "libaom-av1":
+        cpu_used = 5 if args.av1_cpu_used is None else args.av1_cpu_used
+        command += ["-b:v", "0", "-cpu-used", str(cpu_used)]
+
+    command += user_options + [str(output_path)]
+    return command
+
+
 def transcode(
     reference_video: str | Path,
+    encoder: str,
     encoder_options: list[str],
     output_path: Path,
     args: Namespace,
 ) -> float:
     """Transcode the video using the encoder options, e.g. ["-crf", "23"].
 
-    Returns the time taken in seconds.
+    Writes to a temporary file and renames on completion so interrupted runs never leave partial
+    outputs that -st would mistakenly reuse. Returns the time taken in seconds.
     """
-    command = ["ffmpeg", "-y"]
-    if args.input_options:
-        command += shlex.split(args.input_options)
-    command += ["-i", str(reference_video), "-c:v", args.encoder]
-    if args.output_options:
-        command += shlex.split(args.output_options)
-    if args.encoder == "libaom-av1":
-        command += ["-b:v", "0", "-cpu-used", str(args.av1_cpu_used)]
-    command += encoder_options + [str(output_path)]
+    tmp_path = output_path.with_name(f"{output_path.stem}.tmp{output_path.suffix}")
+    command = build_transcode_command(reference_video, encoder, encoder_options, tmp_path, args)
 
-    description = " ".join(encoder_options)
-    time_taken = run_ffmpeg(command, f"Transcoding {reference_video} using '{description}'", args)
+    description = f"{encoder} {' '.join(encoder_options)}"
+    try:
+        time_taken = run_ffmpeg(
+            command, f"Transcoding {reference_video} using '{description}'", args
+        )
+        tmp_path.replace(output_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
     log.info(f"Output file: {output_path}")
     return time_taken
 
 
-def calculate_quality_metrics(
+def build_quality_metrics_command(
     reference_video: str | Path,
     distorted_video: Path,
     json_path: Path,
     reference_resolution: tuple[int, int] | None,
     args: Namespace,
-) -> None:
-    """Use libvmaf to compare the distorted video against the reference video.
-
-    The per-frame scores are saved to json_path. reference_resolution is the reference video's
-    resolution after the -vf filters, or None if it couldn't be found.
-    """
+) -> list[str]:
+    """Return the FFmpeg libvmaf command to compare distorted_video against reference_video."""
     # The model option is parsed again by libvmaf, as key=value pairs separated by colons.
     # This matters for absolute paths, e.g. "C:/Users" or "/Users/Sam's Mac".
     model_path = backslash_escape(vmaf_model_path(args).as_posix(), "':=")
@@ -158,7 +200,7 @@ def calculate_quality_metrics(
     # evenly spaced timestamps at that frame rate. Doing this to both videos means that libvmaf
     # pairs the frames by their order, even if the timestamps differ (e.g. a variable frame rate
     # or a different start time). The value itself doesn't matter, as long as both are the same.
-    command = [
+    return [
         "ffmpeg",
         "-r",
         "24",
@@ -180,5 +222,21 @@ def calculate_quality_metrics(
         "-",
     ]
 
+
+def calculate_quality_metrics(
+    reference_video: str | Path,
+    distorted_video: Path,
+    json_path: Path,
+    reference_resolution: tuple[int, int] | None,
+    args: Namespace,
+) -> None:
+    """Use libvmaf to compare the distorted video against the reference video.
+
+    The per-frame scores are saved to json_path. reference_resolution is the reference video's
+    resolution after the -vf filters, or None if it couldn't be found.
+    """
+    command = build_quality_metrics_command(
+        reference_video, distorted_video, json_path, reference_resolution, args
+    )
     metrics = enabled_metrics(args)
     run_ffmpeg(command, f"Calculating the {'/'.join(metrics)} of {distorted_video}", args)

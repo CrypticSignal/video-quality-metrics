@@ -25,3 +25,4 @@ venv/
 
 !ForBiggerFun.mp4
 !example_graphs/*
+!vmaf_models/*.json

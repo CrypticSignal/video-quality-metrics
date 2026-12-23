@@ -4,6 +4,7 @@ The end-to-end tests run main.py on ForBiggerFun.mp4, so they need FFmpeg with t
 filter. They are skipped if FFmpeg doesn't have it. The other tests only need the requirements.
 """
 
+import csv
 import json
 import os
 import subprocess
@@ -13,10 +14,19 @@ import unittest
 from argparse import Namespace
 from pathlib import Path
 
+from ffmpeg_tasks import build_transcode_command
 from main import get_comparisons, get_folder_names, get_notes, reason_to_recalculate
-from results import ResultRow, describe_bitrate_sources, get_columns, is_best
+from metrics import harmonic_mean_score, percentile
+from results import (
+    ResultRow,
+    describe_bitrate_sources,
+    export_csv,
+    export_json,
+    get_columns,
+    is_best,
+)
 from utils import format_si
-from video_info import get_hdr_format
+from video_info import get_frame_rate, get_hdr_format, get_video_stream
 
 REPO_FOLDER = Path(__file__).parent
 VIDEO = REPO_FOLDER / "ForBiggerFun.mp4"
@@ -56,8 +66,20 @@ class TestComparisons(unittest.TestCase):
         )
         comparisons = get_comparisons(args)
         self.assertEqual([c.label for c in comparisons], ["23", "24"])
+        self.assertEqual(comparisons[0].encoder, "libx264")
         self.assertEqual(comparisons[0].encoder_options, ["-crf", "23"])
         self.assertEqual(comparisons[0].name, "libx264_crf_23")
+
+    def test_leading_dashes_are_normalised(self):
+        """Leading dashes on parameter names (e.g. -p -crf or -c '-preset slow') are accepted."""
+        args = Namespace(combinations=None, encoder=["libx264"], parameter="-crf", values=["23"])
+        comparisons = get_comparisons(args)
+        self.assertEqual(comparisons[0].encoder_options, ["-crf", "23"])
+
+        combo_args = Namespace(combinations="-preset slow -crf 24", encoder=["libx264"])
+        combo = get_comparisons(combo_args)
+        self.assertEqual(combo[0].encoder_options, ["-preset", "slow", "-crf", "24"])
+        self.assertEqual(combo[0].label, "-preset slow -crf 24")
 
     def test_combination_mode(self):
         """-c gives one comparison per combination, with a "-" added before each option name."""
@@ -69,6 +91,29 @@ class TestComparisons(unittest.TestCase):
         self.assertEqual(comparisons[0].encoder_options, ["-preset", "slow", "-crf", "24"])
         self.assertEqual(comparisons[0].name, "libx264_preset_slow_crf_24")
 
+    def test_multiple_encoders(self):
+        """Multiple -e encoders prefix labels with the encoder name and use distinct folders."""
+        args = Namespace(
+            combinations=None, encoder=["libx264", "libx265"], parameter="crf", values=["24"]
+        )
+        comparisons = get_comparisons(args)
+        self.assertEqual([c.label for c in comparisons], ["libx264: 24", "libx265: 24"])
+        self.assertEqual([c.encoder for c in comparisons], ["libx264", "libx265"])
+        self.assertEqual([c.name for c in comparisons], ["libx264_crf_24", "libx265_crf_24"])
+
+    def test_invalid_combinations_and_collisions(self):
+        """Empty combinations, odd token counts and duplicate names raise ValueError."""
+        with self.assertRaises(ValueError):
+            get_comparisons(Namespace(combinations="preset slow crf 24,", encoder=["libx264"]))
+        with self.assertRaises(ValueError):
+            get_comparisons(Namespace(combinations="preset slow crf", encoder=["libx264"]))
+        with self.assertRaises(ValueError):
+            get_comparisons(
+                Namespace(
+                    combinations=None, encoder=["libx264"], parameter="crf", values=["1.5", "1_5"]
+                )
+            )
+
     def test_folder_names_only_use_the_path_when_filenames_clash(self):
         """Videos with the same filename get different folders, so results aren't overwritten."""
         # a/clip.mp4 and b/clip.mp4 have the same filename, so their whole paths are used.
@@ -78,6 +123,85 @@ class TestComparisons(unittest.TestCase):
             folder_names,
             {"a/clip.mp4": "a/clip.mp4", "b/clip.mp4": "b/clip.mp4", "c/other.mp4": "other.mp4"},
         )
+
+
+class TestVideoInfoAndCommands(unittest.TestCase):
+    """Stream inspection, frame rate parsing, and FFmpeg command construction."""
+
+    def test_attached_pictures_are_ignored(self):
+        """Cover art (attached_pic) is skipped so the real video stream is selected."""
+        info = {
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "codec_name": "mjpeg",
+                    "disposition": {"attached_pic": 1},
+                    "r_frame_rate": "90000/1",
+                },
+                {
+                    "codec_type": "video",
+                    "codec_name": "h264",
+                    "disposition": {"attached_pic": 0},
+                    "r_frame_rate": "24000/1001",
+                },
+            ]
+        }
+        stream = get_video_stream(info)
+        self.assertIsNotNone(stream)
+        self.assertEqual(stream["codec_name"], "h264")
+        self.assertEqual(get_frame_rate(info), "24000/1001 (23.976)")
+
+    def test_frame_rate_handles_zero_denominator(self):
+        """0/0 in r_frame_rate falls back to avg_frame_rate, or N/A if neither is valid."""
+        info = {
+            "streams": [
+                {"codec_type": "video", "r_frame_rate": "0/0", "avg_frame_rate": "30/1"},
+            ]
+        }
+        self.assertEqual(get_frame_rate(info), "30/1 (30.000)")
+
+        bad_info = {"streams": [{"codec_type": "video", "r_frame_rate": "0/0"}]}
+        self.assertEqual(get_frame_rate(bad_info), "N/A")
+
+    def test_build_transcode_command_defaults_and_overrides(self):
+        """Audio is copied by default, and user options override libaom-av1 defaults."""
+        base_args = Namespace(input_options=None, output_options=None, av1_cpu_used=None)
+        cmd = build_transcode_command(
+            "in.mp4", "libx264", ["-crf", "23"], Path("out.mkv"), base_args
+        )
+        self.assertIn("-c:a", cmd)
+        self.assertEqual(cmd[cmd.index("-c:a") + 1], "copy")
+        self.assertIn("0:V:0", cmd)
+
+        # User -an or -c:a suppresses the default -c:a copy.
+        audio_args = Namespace(input_options=None, output_options="-an", av1_cpu_used=None)
+        cmd_an = build_transcode_command(
+            "in.mp4", "libx264", ["-crf", "23"], Path("out.mkv"), audio_args
+        )
+        self.assertNotIn("-c:a", cmd_an)
+        self.assertIn("-an", cmd_an)
+
+        # libaom-av1 defaults come before --output-options so user -b:v wins.
+        av1_args = Namespace(input_options=None, output_options="-b:v 2M", av1_cpu_used=4)
+        cmd_av1 = build_transcode_command(
+            "in.mp4", "libaom-av1", ["-crf", "30"], Path("out.mkv"), av1_args
+        )
+        self.assertLess(cmd_av1.index("-cpu-used"), cmd_av1.index("2M"))
+        self.assertEqual(cmd_av1[cmd_av1.index("-cpu-used") + 1], "4")
+
+
+class TestMetricsStats(unittest.TestCase):
+    """Percentile and harmonic mean helpers."""
+
+    def test_percentile_and_harmonic_mean(self):
+        scores = [80.0, 90.0, 95.0, 100.0]
+        self.assertAlmostEqual(percentile(scores, 0), 80.0)
+        self.assertAlmostEqual(percentile(scores, 100), 100.0)
+        self.assertAlmostEqual(percentile(scores, 50), 92.5)
+        self.assertAlmostEqual(percentile([92.0], 1), 92.0)
+
+        self.assertGreater(harmonic_mean_score(scores), 0)
+        self.assertEqual(harmonic_mean_score([0.0, 95.0]), 0.0)
 
 
 class TestResults(unittest.TestCase):
@@ -107,6 +231,54 @@ class TestResults(unittest.TestCase):
         self.assertFalse(is_best(size_column, better, rows))
         # Nothing is the best if there is only one transcode.
         self.assertFalse(is_best(vmaf_column, better, [original, better]))
+
+    def test_is_best_highlights_ties_at_display_precision(self):
+        """Rows that display the same rounded highest score are all highlighted as best."""
+        row_a = ResultRow("a", "h264", 50, None, None, mean_scores={"SSIM (Y)": 0.9981})
+        row_b = ResultRow("b", "h264", 60, None, None, mean_scores={"SSIM (Y)": 0.9984})
+        rows = [row_a, row_b]
+        ssim_col = {c.name: c for c in get_columns("crf", ["SSIM (Y)"], 3)}["SSIM (Y)"]
+        self.assertTrue(is_best(ssim_col, row_a, rows, decimal_places=3))
+        self.assertTrue(is_best(ssim_col, row_b, rows, decimal_places=3))
+
+    def test_size_percentage_and_exports(self):
+        """Size shows % of reference for transcodes, and CSV/JSON exports contain expected data."""
+        original = ResultRow("Original Video", "h264", 2000, 1_000_000, "confidence = high")
+        transcode = ResultRow(
+            "23",
+            "h264",
+            1000,
+            500_000,
+            "confidence = high",
+            transcode_time=1.2345,
+            mean_scores={"VMAF": 95.5},
+            encoder="libx264",
+            vmaf_low=90.1,
+            vmaf_min=88.0,
+            vmaf_harmonic=95.2,
+            reference_size=2000,
+        )
+        rows = [original, transcode]
+        columns = {c.name: c for c in get_columns("crf", ["VMAF"], 3)}
+        self.assertEqual(columns["Size"].text(transcode), "1.000 KB (50.0%)")
+        self.assertEqual(columns["VMAF (1% Low)"].text(transcode), "90.100")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "results.csv"
+            json_path = Path(tmp) / "results.json"
+            export_csv(csv_path, "crf", ["VMAF"], rows, 3)
+            export_json(json_path, "crf", ["VMAF"], rows, ["note 1"])
+
+            with open(csv_path, encoding="utf-8") as f:
+                csv_rows = list(csv.DictReader(f))
+            self.assertEqual(len(csv_rows), 2)
+            self.assertEqual(csv_rows[1]["VMAF (1% Low)"], "90.100")
+            self.assertEqual(csv_rows[1]["VMAF Min"], "88.000")
+
+            payload = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["notes"], ["note 1"])
+            self.assertAlmostEqual(payload["rows"][1]["size_ratio"], 0.5)
+            self.assertAlmostEqual(payload["rows"][1]["vmaf_1pct_low"], 90.1)
 
     def test_bitrate_sources_are_listed_per_row_only_if_they_differ(self):
         """The note about how the bitrates were found lists each row only if they differ."""
@@ -181,25 +353,29 @@ class TestReusingSavedScores(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.video = Path(folder.name) / "video.mkv"
+        self.reference = Path(folder.name) / "ref.mkv"
         self.json_path = Path(folder.name) / "per_frame_metrics.json"
         self.video.write_text("")
+        self.reference.write_text("")
 
-    def save(self, data: dict, newer_than_video: bool = True) -> None:
+    def save(self, data: dict, newer_than_video: bool = True, ref_mtime: int = 900) -> None:
         """Save data as the scores file, 10s newer (or older) than the transcoded video."""
         self.json_path.write_text(json.dumps(data))
         # Set the modification times explicitly, because they can be equal if set by writing.
         offset = 10 if newer_than_video else -10
         os.utime(self.json_path, (1000 + offset, 1000 + offset))
         os.utime(self.video, (1000, 1000))
+        os.utime(self.reference, (ref_mtime, ref_mtime))
 
-    def reason(self) -> str | None:
+    def reason(self, with_reference: bool = False) -> str | None:
         """Return why the saved scores can't be reused, if the current settings are these."""
-        return reason_to_recalculate(self.json_path, self.video, {"n_subsample": 1})
+        ref = self.reference if with_reference else None
+        return reason_to_recalculate(self.json_path, self.video, {"n_subsample": 1}, ref)
 
     def test_reused_if_newer_and_calculated_with_the_same_settings(self):
-        """Scores newer than the transcode, calculated with the same settings, are reused."""
+        """Scores newer than the transcode and reference, with the same settings, are reused."""
         self.save({"vqm_settings": {"n_subsample": 1}})
-        self.assertIsNone(self.reason())
+        self.assertIsNone(self.reason(with_reference=True))
 
     def test_not_reused(self):
         """Each reason that the saved scores are calculated again instead of being reused."""
@@ -208,6 +384,9 @@ class TestReusingSavedScores(unittest.TestCase):
         # The video was transcoded again after the scores were saved, so they are out of date.
         self.save({"vqm_settings": {"n_subsample": 1}}, newer_than_video=False)
         self.assertEqual(self.reason(), "it is older than the transcoded video")
+        # The reference video was updated after the scores were saved.
+        self.save({"vqm_settings": {"n_subsample": 1}}, newer_than_video=True, ref_mtime=2000)
+        self.assertEqual(self.reason(with_reference=True), "it is older than the reference video")
         # The scores were saved without their settings, e.g. by an older version of VQM.
         self.save({})
         self.assertEqual(self.reason(), "the settings used to calculate it are unknown")
@@ -232,6 +411,16 @@ class TestArgumentErrors(unittest.TestCase):
         """Arguments that can't be used together, or are missing, are rejected."""
         # -p without -v (or -c) doesn't say what to compare.
         self.assert_error("You must specify either combinations", "-p", "crf")
+        # -c cannot be used together with -p/-v.
+        self.assert_error(
+            "You cannot use combinations (-c) together with",
+            "-c",
+            "preset fast crf 23",
+            "-p",
+            "crf",
+            "-v",
+            "23",
+        )
         # The phone model only exists in the default model file, not the 4K one.
         self.assert_error(
             "--phone-model together with --4k-model",
@@ -240,6 +429,16 @@ class TestArgumentErrors(unittest.TestCase):
             "-v",
             "23",
             "--phone-model",
+            "--4k-model",
+        )
+        # --neg-model cannot be combined with --4k-model.
+        self.assert_error(
+            "--neg-model together with --4k-model",
+            "-p",
+            "crf",
+            "-v",
+            "23",
+            "--neg-model",
             "--4k-model",
         )
         # -t and Overview Mode are both ways of making a shorter reference video.
@@ -254,6 +453,16 @@ class TestArgumentErrors(unittest.TestCase):
             "--interval",
             "5",
         )
+        # -cl without --interval is rejected.
+        self.assert_error(
+            "-cl/--clip-length can only be used with Overview Mode",
+            "-p",
+            "crf",
+            "-v",
+            "23",
+            "-cl",
+            "2",
+        )
         # 3s clips taken every 2s would overlap.
         self.assert_error(
             "may not be longer than the interval",
@@ -266,12 +475,48 @@ class TestArgumentErrors(unittest.TestCase):
             "-cl",
             "3",
         )
+        # Out-of-range --interval gives a concise message rather than listing 600 choices.
+        self.assert_error("must be at least 1", "-p", "crf", "-v", "23", "--interval", "0")
+        self.assert_error("must be at most 600", "-p", "crf", "-v", "23", "--interval", "601")
+        # Malformed combinations and duplicate values are rejected before FFmpeg runs.
+        self.assert_error("Empty combination", "-c", "preset fast crf 23,")
+        self.assert_error("parameter/value pairs", "-c", "preset fast crf")
+        self.assert_error("Duplicate or colliding", "-p", "crf", "-v", "23", "23")
 
-    def test_missing_input_video(self):
-        """An input video that doesn't exist is rejected."""
+    def test_missing_or_directory_input_video(self):
+        """An input path that doesn't exist or is a directory is rejected."""
         result = run_main("-i", "does_not_exist.mp4", "-p", "crf", "-v", "23")
         self.assertEqual(result.returncode, 2)
         self.assertIn("No file(s) found", result.stdout)
+
+        dir_result = run_main("-i", str(REPO_FOLDER), "-p", "crf", "-v", "23")
+        self.assertEqual(dir_result.returncode, 2)
+        self.assertIn("No file(s) found", dir_result.stdout)
+
+    def test_version_and_dry_run(self):
+        """--version prints the version date, and --dry-run prints commands without running."""
+        version_result = run_main("--version")
+        self.assertEqual(version_result.returncode, 0, version_result.stdout)
+        self.assertIn("Video Quality Metrics", version_result.stdout)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "dry_out"
+            dry_result = run_main(
+                "-i",
+                str(VIDEO),
+                "-o",
+                str(out_dir),
+                "-p",
+                "crf",
+                "-v",
+                "23",
+                "--dry-run",
+            )
+            self.assertEqual(dry_result.returncode, 0, dry_result.stdout)
+            self.assertIn("Dry run", dry_result.stdout)
+            self.assertIn("-c:v libx264", dry_result.stdout)
+            self.assertIn("libvmaf=", dry_result.stdout)
+            self.assertFalse(out_dir.exists())
 
 
 @unittest.skipUnless(ffmpeg_has_libvmaf(), "FFmpeg does not have the libvmaf filter")
@@ -321,6 +566,8 @@ class TestEndToEnd(unittest.TestCase):
         self.assert_report(
             "Reference Video",
             "Only the first 1s was used.",
+            "VMAF (1% Low)",
+            "Bitrate vs Mean VMAF",
             "PSNR (Y)",
             "PSNR (Y) and SSIM (Y) are calculated from the luma (brightness) channel only.",
         )
@@ -360,12 +607,63 @@ class TestEndToEnd(unittest.TestCase):
         )
         # PSNR and SSIM are disabled, so only VMAF is calculated.
         self.assert_scores("libx264_crf_40", ["vmaf"])
-        self.assert_report("libvmaf n_subsample: 2", "Filter(s) applied")
+        self.assert_report("libvmaf n_subsample: 2", "Filter(s) applied", "vmaf_4k_v0.6.1.json")
 
     def test_phone_model(self):
         """The phone model works. It is passed to libvmaf as an extra model option."""
         self.run_vqm("-p", "crf", "-v", "40", "-t", "1", "--phone-model")
         self.assert_scores("libx264_crf_40", ["vmaf", "psnr_y", "float_ssim"])
+        self.assert_report("vmaf_v0.6.1.json (phone model)")
+
+    def test_neg_model_and_exports(self):
+        """--neg-model works with --csv and --json export."""
+        self.run_vqm("-p", "crf", "-v", "35", "40", "-t", "1", "--neg-model", "--csv", "--json")
+        self.assert_scores("libx264_crf_35", ["vmaf", "psnr_y", "float_ssim"])
+        self.assert_report("vmaf_v0.6.1neg.json", "Bitrate vs Mean VMAF")
+
+        csv_path = self.output_folder / "results.csv"
+        json_path = self.output_folder / "results.json"
+        self.assertTrue(csv_path.exists())
+        self.assertTrue(json_path.exists())
+        exported = json.loads(json_path.read_text(encoding="utf-8"))
+        transcodes = [r for r in exported["rows"] if r["is_transcode"]]
+        self.assertEqual(len(transcodes), 2)
+        self.assertIsNotNone(transcodes[0]["vmaf_1pct_low"])
+
+    def test_multi_encoder_and_delete_transcodes(self):
+        """Comparing multiple encoders works and --delete-transcodes cleans up output videos."""
+        self.run_vqm(
+            "-e",
+            "libx264",
+            "libx265",
+            "-c",
+            "preset ultrafast crf 35",
+            "-t",
+            "1",
+            "--delete-transcodes",
+        )
+        self.assert_scores("libx264_preset_ultrafast_crf_35", ["vmaf", "psnr_y", "float_ssim"])
+        self.assert_scores("libx265_preset_ultrafast_crf_35", ["vmaf", "psnr_y", "float_ssim"])
+        self.assertFalse(
+            (
+                self.output_folder
+                / "libx264_preset_ultrafast_crf_35"
+                / "libx264_preset_ultrafast_crf_35.mkv"
+            ).exists()
+        )
+        self.assertFalse(
+            (
+                self.output_folder
+                / "libx265_preset_ultrafast_crf_35"
+                / "libx265_preset_ultrafast_crf_35.mkv"
+            ).exists()
+        )
+        self.assert_report(
+            "libx264: -preset ultrafast -crf 35",
+            "libx265: -preset ultrafast -crf 35",
+            "Transcoded with: libx264, libx265",
+            "Bitrate vs Mean VMAF",
+        )
 
     def test_rotated_video(self):
         """A video with a rotation, e.g. from a phone, is compared at its rotated resolution."""
@@ -429,12 +727,13 @@ class TestEndToEnd(unittest.TestCase):
         self.assert_report("hdr.mkv is HDR (PQ)")
 
     def test_skipping_transcoding_and_reusing_scores(self):
-        """-st and -sl reuse the previous run's transcode and scores, if they are still valid."""
+        """-st and -sl reuse the previous run's reference, transcode and scores when valid."""
         # The first run transcodes the video and calculates the scores.
         self.run_vqm("-p", "crf", "-v", "40", "-t", "1")
 
-        # Running again with the same settings reuses both.
+        # Running again with the same settings reuses the cut reference, transcode, and scores.
         output = self.run_vqm("-p", "crf", "-v", "40", "-t", "1", "-st", "-sl")
+        self.assertIn("Skipping reference video cut", output)
         self.assertIn("Skipping transcoding", output)
         self.assertIn("Skipping quality metrics calculation", output)
 

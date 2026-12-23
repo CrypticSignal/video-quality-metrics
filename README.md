@@ -15,23 +15,27 @@ VQM will compare the VMAF, SSIM and PSNR achieved with different values of the s
 
 # What does VQM produce?
 VQM produces a report named `report.html`, which you can open in any web browser. When VQM finishes, it prints the path of the report. The report contains:
-- A table of the results (see below). The highest VMAF, PSNR and SSIM values are highlighted in green, and you can click a column's heading to sort the transcodes by it.
-- Notes underneath the table, such as the codec of the original video, the encoder used to transcode it and the FFmpeg options used.
+- A table of the results (see below). The highest VMAF, VMAF (1% Low), PSNR (Y) and SSIM (Y) values are highlighted in green, and you can click a column's heading to sort the transcodes by it.
+- Notes underneath the table, such as the codec of the original video, the encoder(s) used to transcode it, the VMAF model and the FFmpeg options used.
 - A bar graph of the mean VMAF achieved with each encoder parameter value or combination.
-- Graphs of the per-frame VMAF, PSNR and SSIM of each transcode. Each transcode's graphs can be expanded by clicking its name.
+- A Video Bitrate vs Mean VMAF (rate-distortion) graph when comparing two or more transcodes with known bitrates.
+- Graphs of the per-frame VMAF, PSNR (Y) and SSIM (Y) of each transcode, using shared y-axis bounds per metric for direct comparison. Each transcode's graphs can be expanded by clicking its name (which also shows Mean, 1% Low, Min and Harmonic Mean VMAF).
 
-The graphs are embedded in the report, so `report.html` is a single file that you can share.
+The graphs are embedded in the report, so `report.html` is a single file that you can share. You can also pass `--csv` and/or `--json` to save machine-readable `results.csv` / `results.json` files in the output folder.
 
 The table contains the following for the original video and each value of the specified encoder parameter:
 - Parameter value
 - Time taken to transcode the video (seconds)
-- Size of the video
+- Size of the video (and percentage of the reference video's size for transcodes)
 - Video bitrate
 - Mean [Video Multimethod Assessment Fusion (VMAF)](https://github.com/Netflix/vmaf)
+- VMAF (1% Low) — the 1st percentile per-frame VMAF score, highlighting quality dips
 - Mean Peak Signal-to-Noise-Ratio (PSNR)
 - Mean Structural Similarity Index (SSIM)
 
 PSNR and SSIM are calculated from the luma (brightness) channel only, so they are labelled "PSNR (Y)" and "SSIM (Y)". VMAF also only uses the luma.
+
+Audio is stream-copied by default (`-c:a copy`) so transcode timing and output sizes reflect video encoding rather than audio re-encoding; you can override this via `--output-options` (e.g. `--output-options="-an"` or `--output-options="-c:a aac -b:a 128k"`).
 
 The VMAF models were made for SDR video. If the input video is HDR (PQ or HLG), VQM warns that the VMAF scores may not reflect the quality that people see.
 
@@ -61,6 +65,7 @@ Original File: ForBiggerFun.mp4
 Original video codec: h264
 Transcoded with: libx264
 FFmpeg output options: None
+VMAF model: vmaf_v0.6.1.json
 libvmaf n_subsample: 1
 PSNR (Y) and SSIM (Y) are calculated from the luma (brightness) channel only.
 ```
@@ -68,14 +73,15 @@ _Command used: `python main.py -i ForBiggerFun.mp4 -e libx264 -p preset -v verys
 
 ## Output folder
 The results are saved in a folder named after the input video (e.g. `ForBiggerFun_mp4`), unless you specify one with `-o`. It contains:
-- `report.html`
-- A subfolder for each encoder parameter value or combination, containing the transcoded video and `per_frame_metrics.json` (libvmaf's per-frame scores, which `-sl` reuses).
+- `report.html` (and `results.csv` / `results.json` if `--csv` / `--json` are used)
+- A subfolder for each encoder parameter value or combination, containing the transcoded video (unless `--delete-transcodes` is used) and `per_frame_metrics.json` (libvmaf's per-frame scores, which `-sl` reuses).
 - The reference video, if you use the `-t` argument or Overview Mode.
 
 ## Graphs
-In addition to the table, the report contains two types of graphs:
+In addition to the table, the report contains three types of graphs:
 - A graph (type 1) for each encoder parameter value, showing the per-frame VMAF, SSIM and PSNR.
 - A graph (type 2) where the average VMAF is plotted against the value of the encoder parameter.
+- A rate-distortion graph where Video Bitrate is plotted against Mean VMAF (grouped by encoder when comparing multiple encoders).
 
 Here's an example of graph type 1:
 
@@ -88,7 +94,7 @@ Here's an example of graph type 2 if you opt to compare CRF values:
 ![CRF vs VMAF graph](https://github.com/CrypticSignal/video-quality-metrics/blob/master/example_graphs/CRF%20vs%20VMAF.png?raw=true)
 
 # Usage
-You must specify an encoder (using the `-e` argument), an FFmpeg encoder parameter (using the `-p` argument, e.g. `-p preset`, `-p crf` or `-p quality`) and the values you want to compare (using the `-v` argument).
+You must specify one or more encoders (using the `-e` argument, defaults to `libx264`), an FFmpeg encoder parameter (using the `-p` argument, e.g. `-p preset`, `-p crf` or `-p quality`) and the values you want to compare (using the `-v` argument).
 
 If you would like to test VQM without using your own video(s), you can use `ForBiggerFun.mp4`.
 
@@ -97,7 +103,7 @@ Examples:
 python main.py -i ForBiggerFun.mp4 -e libx264 -p preset -v veryfast superfast ultrafast
 ```
 ```
-python main.py -i ForBiggerFun.mp4 -e libx264 -p crf -v 22 23 24
+python main.py -i ForBiggerFun.mp4 -e libx264 libx265 -p crf -v 22 24 26
 ```
 ```
 python main.py -i ForBiggerFun.mp4 -e h264_amf -p quality -v balanced speed quality
@@ -152,12 +158,22 @@ The report will also contain a graph comparing each combination:
 You can see a list of the available arguments with `python main.py -h`:
 
 ```
-usage: main.py [-h] [--disable-psnr] [--disable-ssim] [-dp DECIMAL_PLACES] -i INPUT_VIDEO [-t TRANSCODE_LENGTH] [-o OUTPUT_FOLDER] [-vf VIDEO_FILTERS] [-sl] [-st] [-d] [-P] [--input-options INPUT_OPTIONS] [--output-options OUTPUT_OPTIONS] [--av1-cpu-used <1-8>] [-e ENCODER]
-               [-p PARAMETER] [-v VALUES [VALUES ...]] [-c COMBINATIONS] [-cl <1-60>] [--interval <1-600>] [-n <x>] [--n-threads N_THREADS] [--phone-model]
-               [--4k-model]
+usage: main.py [-h] [--version] [--disable-psnr] [--disable-ssim]
+               [-dp DECIMAL_PLACES] -i INPUT_VIDEO [-t TRANSCODE_LENGTH]
+               [-o OUTPUT_FOLDER] [-vf VIDEO_FILTERS] [-sl] [-st]
+               [--delete-transcodes] [--csv] [--json] [--dry-run] [-d] [-P]
+               [--input-options INPUT_OPTIONS]
+               [--output-options OUTPUT_OPTIONS] [--av1-cpu-used <0-8>]
+               [-e ENCODER [ENCODER ...]] [-p PARAMETER]
+               [-v VALUES [VALUES ...]] [-c COMBINATIONS] [-cl <1-60>]
+               [--interval <1-600>] [-n <x>] [--n-threads N_THREADS]
+               [--phone-model] [--4k-model] [--neg-model]
+
+Compare VMAF, PSNR (Y) and SSIM (Y) across FFmpeg encoder settings.
 
 options:
   -h, --help            show this help message and exit
+  --version             show program's version number and exit
 
 General Arguments:
   --disable-psnr        Disable PSNR calculation.
@@ -179,10 +195,14 @@ General Arguments:
   -vf VIDEO_FILTERS, --video-filters VIDEO_FILTERS
                         Apply video filter(s) to the original video before calculating quality metrics. Each filter must be separated by a comma.
                         Example: -vf bwdif=mode=0,crop=1920:800:0:140
-  -sl, --skip-libvmaf   Skip quality metrics calculation if its output file exists, is newer than the transcoded video
-                        and was calculated with the same settings (metrics, model, -n and -vf).
+  -sl, --skip-libvmaf   Skip quality metrics calculation if its output file exists, is newer than the transcoded and reference videos
+                        and was calculated with the same settings (metrics, model, -n, -vf and reference options).
   -st, --skip-transcoding
-                        Skip encoding if output file exists.
+                        Skip transcoding (and reference video creation) if the output file already exists.
+  --delete-transcodes   Delete each transcoded video after its quality metrics have been calculated to save disk space.
+  --csv                 Also save the results table as results.csv in the output folder.
+  --json                Also save the results and notes as results.json in the output folder.
+  --dry-run             Print the FFmpeg commands that would be run without executing them.
   -d, --debug           Print debug message and command line.
   -P, --print           Print the metrics table in the terminal.
   --input-options INPUT_OPTIONS
@@ -192,14 +212,15 @@ General Arguments:
   --output-options OUTPUT_OPTIONS
                         Set general FFmpeg output options.
                         Use FFmpeg syntax and wrap it in double quotes. Examples:
-                        --output-options="-c:a aac -b:a 128k"--output-options="-x264-params keyint=123:min-keyint=20"
+                        --output-options="-c:a aac -b:a 128k"
+                        --output-options="-x264-params keyint=123:min-keyint=20"
 
 Encoder Arguments:
-  --av1-cpu-used <1-8>  Only applicable if the libaom-av1 (AV1) encoder is chosen. Set the quality/encoding speed tradeoff.
-                        Lower values mean slower encoding but better quality, and vice-versa
-  -e ENCODER, --encoder ENCODER
-                        Specify an ffmpeg video encoder.
-                        Examples: libx265, h264_amf, libaom-av1
+  --av1-cpu-used <0-8>  Only applicable if the libaom-av1 (AV1) encoder is chosen. Set the quality/encoding speed tradeoff (default: 5).
+                        Lower values mean slower encoding but better quality, and vice-versa.
+  -e ENCODER [ENCODER ...], --encoder ENCODER [ENCODER ...]
+                        Specify one or more FFmpeg video encoders.
+                        Examples: -e libx265, -e libx264 libx265, -e h264_amf, -e libaom-av1
   -p PARAMETER, --parameter PARAMETER
                         The encoder parameter to compare, e.g. preset, crf, quality.
                         Example: -p preset
@@ -217,20 +238,22 @@ Encoder Arguments:
 Overview Mode Arguments:
   -cl <1-60>, --clip-length <1-60>
                         When using Overview Mode, a X seconds long segment is taken from the original video every --interval seconds and these segments are concatenated to create the overview video.
-                        Specify a value for X (in the range 1-60)
+                        Specify a value for X (in the range 1-60, default: 1).
   --interval <1-600>    To activate Overview Mode, this argument must be specified.
                         Overview Mode creates a lossless overview video by grabbing a --clip-length long segment every X seconds from the original video.
                         Specify a value for X (in the range 1-600)
 
 VMAF Arguments:
   -n <x>, --n-subsample <x>
-                        Set a value for libvmaf's n_subsample option if you only want the VMAF/PSNR to be calculated for every nth frame.
-                        Without this argument, VMAF/PSNR scores will be calculated for every frame.
+                        Set a value for libvmaf's n_subsample option if you only want VMAF/PSNR/SSIM to be calculated for every nth frame.
+                        Without this argument, scores will be calculated for every frame.
   --n-threads N_THREADS
                         Specify the number of threads to use when calculating VMAF
   --phone-model         Enable VMAF phone model
   --4k-model            Use the VMAF 4K model, which predicts the quality of video viewed on a 4K display.
-                        It cannot be used with --phone-model.
+                        It cannot be used with --phone-model or --neg-model.
+  --neg-model           Use the VMAF NEG (No Enhancement Gain) model (vmaf_v0.6.1neg.json), recommended for encoder comparisons.
+                        It cannot be used with --4k-model.
 ```
 
 # Requirements
@@ -256,9 +279,11 @@ Alternatively, you can install FFmpeg using Homebrew - `brew install ffmpeg`
 Download the _git master_ build. Installation instructions, as well as how to add FFmpeg and FFprobe to your PATH, can be found [here](https://www.johnvansickle.com/ffmpeg/faq/).
 
 # About the model files
-Two model files are provided, `vmaf_v0.6.1.json` and `vmaf_4k_v0.6.1.json`. There is also the phone model that can be enabled by using the `--phone-model` argument.
+Three model files are provided: `vmaf_v0.6.1.json`, `vmaf_v0.6.1neg.json`, and `vmaf_4k_v0.6.1.json`. There is also the phone model that can be enabled by using the `--phone-model` argument.
 
 This program uses the `vmaf_v0.6.1.json` model file by default, which is "based on the assumption that the viewers sit in front of a 1080p display in a living room-like environment with the viewing distance of 3x the screen height (3H)."
+
+The NEG (No Enhancement Gain) model (`vmaf_v0.6.1neg.json`, enabled with `--neg-model`) disables enhancement gain so sharpening or preprocessing artifacts cannot inflate scores, making it Netflix's recommended model for comparing video encoders.
 
 The phone model was created because the original model "did not accurately reflect how a viewer perceives quality on a phone. In particular, due to smaller screen size and longer viewing distance relative to the screen height (>3H), viewers perceive high-quality videos with smaller noticeable differences. For example, on a mobile phone, there is less distinction between 720p and 1080p videos compared to other devices. With this in mind, we trained and released a VMAF phone model."
 
@@ -267,9 +292,11 @@ The 4K model (`vmaf_4k_v0.6.1.json`) "predicts the subjective quality of video d
 The source of the quoted text, plus additional information about VMAF (such as the correct way to calculate VMAF), can be found [here](https://netflixtechblog.com/vmaf-the-journey-continues-44b51ee9ed12).
 
 **Notes:**
+- If you are comparing encoders or tuning encoder settings, consider adding `--neg-model` to avoid enhancement-gain bias.
+
 - If you are transcoding a video that will be viewed on a mobile phone, you can add the `--phone-model` argument which will enable the [phone model](https://github.com/Netflix/vmaf/blob/master/resource/doc/models.md/#predict-quality-on-a-cellular-phone-screen).
 
-- If you are transcoding a video that will be viewed on a 4K display, the default model (`vmaf_v0.6.1.json`) is fine if you are only interested in relative VMAF scores, i.e. the score differences between different encoder parameter values, but if you are interested in absolute scores, it may be better to use the 4K model file which predicts the subjective quality of video displayed on a 4K screen at a distance of 1.5x the height of the screen. To use the 4K model, add the `--4k-model` argument. It cannot be used together with `--phone-model`.
+- If you are transcoding a video that will be viewed on a 4K display, the default model (`vmaf_v0.6.1.json`) is fine if you are only interested in relative VMAF scores, i.e. the score differences between different encoder parameter values, but if you are interested in absolute scores, it may be better to use the 4K model file which predicts the subjective quality of video displayed on a 4K screen at a distance of 1.5x the height of the screen. To use the 4K model, add the `--4k-model` argument. It cannot be used together with `--phone-model` or `--neg-model`.
 
 # Code Structure
 | File | Purpose |
