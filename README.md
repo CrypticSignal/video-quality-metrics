@@ -14,7 +14,9 @@ VQM will compare the VMAF, SSIM and PSNR achieved with different values of the s
 - [Running the Tests](#running-the-tests)
 
 # What does VQM produce?
-VQM produces a report named `report.html`, which you can open in any web browser. When VQM finishes, it prints the path of the report. The report contains:
+VQM produces a self-contained HTML report named `report.html`, which you can open in any web browser (when VQM finishes, it prints the path of the report). You can download and open [`example_report/report.html`](example_report/report.html) to see a real report generated from `ForBiggerFun.mp4`.
+
+The report contains:
 - A table of the results (see below). The highest VMAF, VMAF (1% Low), PSNR (Y) and SSIM (Y) values are highlighted in green, and you can click a column's heading to sort the transcodes by it.
 - Notes underneath the table, such as the codec of the original video, the encoder(s) used to transcode it, the VMAF model and the FFmpeg options used.
 - A bar graph of the mean VMAF achieved with each encoder parameter value or combination.
@@ -41,25 +43,25 @@ The VMAF models were made for SDR video. If the input video is HDR (PQ or HLG), 
 
 If you use the `-t` argument or Overview Mode, the table also contains a row for the reference video, i.e. the shorter video that was transcoded.
 
-If you use the `-P` argument, the table is also printed in the terminal. Here's an example of the table, as printed with `-P`:
+If you also pass `-P` / `--print`, the same table is printed in the terminal. Here's the terminal output from the same run that generated [`example_report/report.html`](example_report/report.html):
 ```
-┏━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━┓
-┃ preset         ┃ Time Taken (s) ┃      Size ┃ Video Bitrate ┃   VMAF ┃ PSNR (Y) ┃ SSIM (Y) ┃
-┡━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━┩
-│ Original Video │              - │ 12.917 MB │    1.526 Mbps │      - │        - │        - │
-├────────────────┼────────────────┼───────────┼───────────────┼────────┼──────────┼──────────┤
-│ veryslow       │         23.073 │ 11.016 MB │    1.358 Mbps │ 97.371 │   47.691 │    0.997 │
-│ slower         │         15.238 │ 11.877 MB │    1.473 Mbps │ 97.401 │   47.844 │    0.998 │
-│ slow           │          6.144 │ 11.755 MB │    1.456 Mbps │ 97.342 │   47.800 │    0.998 │
-│ medium         │          4.360 │ 12.163 MB │    1.511 Mbps │ 97.490 │   47.958 │    0.998 │
-│ fast           │          3.904 │ 12.632 MB │    1.573 Mbps │ 97.460 │   48.016 │    0.998 │
-│ faster         │          2.999 │ 12.487 MB │    1.554 Mbps │ 97.257 │   48.006 │    0.998 │
-│ veryfast       │          2.303 │ 11.107 MB │    1.370 Mbps │ 95.400 │   46.612 │    0.997 │
-│ superfast      │          1.705 │ 15.967 MB │    2.017 Mbps │ 96.859 │   47.502 │    0.997 │
-│ ultrafast      │          1.185 │ 23.969 MB │    3.083 Mbps │ 97.982 │   46.288 │    0.996 │
-└────────────────┴────────────────┴───────────┴───────────────┴────────┴──────────┴──────────┘
-VMAF/PSNR (Y)/SSIM (Y) values are the mean of the per-frame scores. The best values are in
-green.
+┏━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━┓
+┃ preset         ┃ Time Taken (s) ┃               Size ┃ Video Bitrate ┃   VMAF ┃ VMAF (1% Low) ┃ PSNR (Y) ┃ SSIM (Y) ┃
+┡━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━┩
+│ Original Video │              - │          12.917 MB │    1.526 Mbps │      - │             - │        - │        - │
+├────────────────┼────────────────┼────────────────────┼───────────────┼────────┼───────────────┼──────────┼──────────┤
+│ veryslow       │        108.116 │  11.654 MB (90.2%) │    1.355 Mbps │ 97.359 │        91.691 │   47.661 │    0.997 │
+│ slower         │         57.125 │  12.478 MB (96.6%) │    1.465 Mbps │ 97.408 │        91.729 │   47.839 │    0.998 │
+│ slow           │         32.789 │  12.376 MB (95.8%) │    1.452 Mbps │ 97.324 │        91.772 │   47.769 │    0.998 │
+│ medium         │         25.147 │  12.796 MB (99.1%) │    1.508 Mbps │ 97.484 │        92.014 │   47.923 │    0.998 │
+│ fast           │         20.627 │ 13.317 MB (103.1%) │    1.577 Mbps │ 97.451 │        91.787 │   47.999 │    0.998 │
+│ faster         │         15.914 │ 13.164 MB (101.9%) │    1.556 Mbps │ 97.247 │        91.181 │   47.958 │    0.998 │
+│ veryfast       │         11.125 │  11.717 MB (90.7%) │    1.364 Mbps │ 95.410 │        86.751 │   46.589 │    0.997 │
+│ superfast      │          7.530 │ 16.398 MB (126.9%) │    1.987 Mbps │ 96.817 │        90.920 │   47.418 │    0.997 │
+│ ultrafast      │          4.263 │ 24.643 MB (190.8%) │    3.085 Mbps │ 97.989 │        91.922 │   46.303 │    0.996 │
+└────────────────┴────────────────┴────────────────────┴───────────────┴────────┴───────────────┴──────────┴──────────┘
+VMAF/PSNR (Y)/SSIM (Y) values are the mean of the per-frame scores (VMAF (1% Low) is the 1st percentile). The best
+values are in green.
 Video bitrate confidence = high, method = video packet sizes
 Original File: ForBiggerFun.mp4
 Original video codec: h264
@@ -69,19 +71,19 @@ VMAF model: vmaf_v0.6.1.json
 libvmaf n_subsample: 1
 PSNR (Y) and SSIM (Y) are calculated from the luma (brightness) channel only.
 ```
-_Command used: `python main.py -i ForBiggerFun.mp4 -e libx264 -p preset -v veryslow slower slow medium fast faster veryfast superfast ultrafast`_
+_Command used: `python main.py -i ForBiggerFun.mp4 -e libx264 -p preset -v veryslow slower slow medium fast faster veryfast superfast ultrafast -P`_
 
 ## Output folder
 The results are saved in a folder named after the input video (e.g. `ForBiggerFun_mp4`), unless you specify one with `-o`. It contains:
 - `report.html` (and `results.csv` / `results.json` if `--csv` / `--json` are used)
-- A subfolder for each encoder parameter value or combination, containing the transcoded video (unless `--delete-transcodes` is used) and `per_frame_metrics.json` (libvmaf's per-frame scores, which `-sl` reuses).
-- The reference video, if you use the `-t` argument or Overview Mode.
+- A subfolder for each encoder parameter value or combination, containing the transcoded video (unless `--delete-transcodes` is used), `per_frame_metrics.json` (libvmaf's per-frame scores), and `vqm_settings.json` (settings metadata used by `-sl` to decide whether cached scores can be reused).
+- The reference video (and `overview_settings.json` in Overview Mode), if you use the `-t` argument or Overview Mode.
 
 ## Graphs
-In addition to the table, the report contains three types of graphs:
+In addition to the table, `report.html` contains three types of embedded graphs:
 - A graph (type 1) for each encoder parameter value, showing the per-frame VMAF, SSIM and PSNR.
 - A graph (type 2) where the average VMAF is plotted against the value of the encoder parameter.
-- A rate-distortion graph where Video Bitrate is plotted against Mean VMAF (grouped by encoder when comparing multiple encoders).
+- A rate-distortion graph (type 3) where Video Bitrate is plotted against Mean VMAF (grouped by encoder when comparing multiple encoders).
 
 Here's an example of graph type 1:
 
@@ -92,6 +94,10 @@ _This particular graph shows the per-frame VMAF score. An example of the per-fra
 Here's an example of graph type 2 if you opt to compare CRF values:
 
 ![CRF vs VMAF graph](https://github.com/CrypticSignal/video-quality-metrics/blob/master/example_graphs/CRF%20vs%20VMAF.png?raw=true)
+
+Here's an example of graph type 3 (Video Bitrate vs Mean VMAF):
+
+![Bitrate vs Mean VMAF graph](example_graphs/Bitrate%20vs%20Mean%20VMAF.png)
 
 # Usage
 You must specify one or more encoders (using the `-e` argument, defaults to `libx264`), an FFmpeg encoder parameter (using the `-p` argument, e.g. `-p preset`, `-p crf` or `-p quality`) and the values you want to compare (using the `-v` argument).
@@ -128,24 +134,25 @@ Instead of comparing the quality achieved with various values of one encoder par
 To activate Combination Mode, specify the `-c` or `--combinations` argument, followed by a list of combinations you wish to compare. The list of combinations must be surrounded in quotes, and each combination must be separated by a comma.
 
 For example, if you want to compare the quality achieved with:
-- The combination of preset `veryslow` and a CRF value of `18`
-- The combination of preset `slower` and CRF value of `16`
+- The combination of preset `slow` and a CRF value of `24`
+- The combination of preset `medium` and a CRF value of `23`
 
 You would run something like:
 ```
-python main.py -i "ForBiggerFun.mp4" -e libx265 -c "preset slow crf 24,preset medium crf 23"
+python main.py -i "ForBiggerFun.mp4" -e libx265 -c "preset slow crf 24,preset medium crf 23" -P
 ```
-The table produced will look something like this:
+The table produced (in `report.html` and, with `-P`, in the terminal) will look something like this:
 ```
-┏━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━┓
-┃ Combination            ┃ Time Taken (s) ┃      Size ┃ Video Bitrate ┃   VMAF ┃ PSNR (Y) ┃ SSIM (Y) ┃
-┡━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━┩
-│ Original Video         │              - │ 12.917 MB │    1.526 Mbps │      - │        - │        - │
-├────────────────────────┼────────────────┼───────────┼───────────────┼────────┼──────────┼──────────┤
-│ -preset slow -crf 24   │         36.423 │  9.114 MB │    1.104 Mbps │ 97.704 │   47.687 │    0.997 │
-│ -preset medium -crf 23 │         14.131 │  9.364 MB │    1.138 Mbps │ 97.069 │   47.380 │    0.997 │
-└────────────────────────┴────────────────┴───────────┴───────────────┴────────┴──────────┴──────────┘
-VMAF/PSNR (Y)/SSIM (Y) values are the mean of the per-frame scores. The best values are in green.
+┏━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━┓
+┃ Combination            ┃ Time Taken (s) ┃              Size ┃ Video Bitrate ┃   VMAF ┃ VMAF (1% Low) ┃ PSNR (Y) ┃ SSIM (Y) ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━┩
+│ Original Video         │              - │         12.917 MB │    1.526 Mbps │      - │             - │        - │        - │
+├────────────────────────┼────────────────┼───────────────────┼───────────────┼────────┼───────────────┼──────────┼──────────┤
+│ -preset slow -crf 24   │        129.134 │  9.783 MB (75.7%) │    1.106 Mbps │ 97.707 │        92.909 │   47.689 │    0.997 │
+│ -preset medium -crf 23 │        105.486 │ 10.023 MB (77.6%) │    1.138 Mbps │ 97.076 │        91.121 │   47.385 │    0.997 │
+└────────────────────────┴────────────────┴───────────────────┴───────────────┴────────┴───────────────┴──────────┴──────────┘
+VMAF/PSNR (Y)/SSIM (Y) values are the mean of the per-frame scores (VMAF (1% Low) is the 1st percentile). The best values are
+in green.
 ```
 The report will also contain a graph comparing each combination:
 
@@ -274,9 +281,7 @@ For convenience, below are links to FFmpeg builds that support the `libvmaf` fil
 
 Alternatively, you can install FFmpeg using Homebrew - `brew install ffmpeg`
 
-**Linux (kernels 3.2.0+):** https://johnvansickle.com/ffmpeg.
-
-Download the _git master_ build. Installation instructions, as well as how to add FFmpeg and FFprobe to your PATH, can be found [here](https://www.johnvansickle.com/ffmpeg/faq/).
+**Linux (kernels 3.2.0+):** https://github.com/BtbN/FFmpeg-Builds/releases (or https://johnvansickle.com/ffmpeg — download the _git master_ build).
 
 # About the model files
 Three model files are provided: `vmaf_v0.6.1.json`, `vmaf_v0.6.1neg.json`, and `vmaf_4k_v0.6.1.json`. There is also the phone model that can be enabled by using the `--phone-model` argument.
@@ -299,19 +304,21 @@ The source of the quoted text, plus additional information about VMAF (such as t
 - If you are transcoding a video that will be viewed on a 4K display, the default model (`vmaf_v0.6.1.json`) is fine if you are only interested in relative VMAF scores, i.e. the score differences between different encoder parameter values, but if you are interested in absolute scores, it may be better to use the 4K model file which predicts the subjective quality of video displayed on a 4K screen at a distance of 1.5x the height of the screen. To use the 4K model, add the `--4k-model` argument. It cannot be used together with `--phone-model` or `--neg-model`.
 
 # Code Structure
-| File | Purpose |
+| File / Folder | Purpose |
 | --- | --- |
 | `main.py` | Entry point. Validates the arguments, then for each input video: transcodes it with each parameter value/combination, calculates the quality metrics and writes the results. |
 | `args.py` | The command line arguments. |
 | `reference_video.py` | Optionally creates a shorter reference video (`-t` or Overview Mode). |
 | `ffmpeg_tasks.py` | The FFmpeg commands that transcode the video and run libvmaf. |
-| `metrics.py` | Reads the per-frame scores from libvmaf's JSON log. |
-| `video_info.py` | Uses FFprobe to get the duration, frame rate and video bitrate. |
-| `results.py` | The rows of the results table, and how each column is shown. |
-| `report.py` | Writes the HTML report. |
-| `graphs.py` | Plots the per-frame graphs and the mean VMAF bar graph, for the report. |
+| `metrics.py` | Reads per-frame scores from libvmaf's JSON log and computes summary stats (1% Low, harmonic mean). |
+| `video_info.py` | Uses FFprobe to inspect streams, duration, frame rate, resolution, HDR format, frame count, and video bitrate. |
+| `results.py` | The rows of the results table, terminal printing (`-P`), and CSV/JSON exports (`--csv`, `--json`). |
+| `report.py` | Writes the self-contained HTML report (`report.html`). |
+| `graphs.py` | Plots the per-frame graphs, Mean VMAF bar graph, and Video Bitrate vs Mean VMAF graph for the report. |
 | `utils.py` | Logging and formatting helpers. |
-| `tests.py` | The tests. See [Running the Tests](#running-the-tests). |
+| `tests.py` | The unit and end-to-end tests. See [Running the Tests](#running-the-tests). |
+| `benchmarks/` | Micro-benchmark scripts and recorded results (`benchmarks/RESULTS.md`). |
+| `example_report/` | Example self-contained `report.html` generated from `ForBiggerFun.mp4`. |
 
 # Running the Tests
 ```
