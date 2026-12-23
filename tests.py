@@ -261,8 +261,8 @@ class TestVideoInfoAndCommands(unittest.TestCase):
             phone_model=False,
             n_subsample=1,
             n_threads=4,
-            disable_psnr=True,
-            disable_ssim=True,
+            psnr=False,
+            ssim=False,
             video_filters=None,
         )
         cmd_scaled = build_quality_metrics_command(
@@ -284,6 +284,37 @@ class TestVideoInfoAndCommands(unittest.TestCase):
             scale_distorted=False,
         )
         self.assertNotIn("scale=", cmd_unscaled[cmd_unscaled.index("-lavfi") + 1])
+
+    def test_build_quality_metrics_command_psnr_and_ssim_opt_in(self):
+        """libvmaf only enables PSNR/SSIM features when --psnr / --ssim are set."""
+
+        def filtergraph(psnr: bool, ssim: bool) -> str:
+            vmaf_args = Namespace(
+                four_k_model=False,
+                neg_model=False,
+                phone_model=False,
+                n_subsample=1,
+                n_threads=4,
+                psnr=psnr,
+                ssim=ssim,
+                video_filters=None,
+            )
+            cmd = build_quality_metrics_command(
+                "ref.mkv",
+                Path("dist.mkv"),
+                Path("metrics.json"),
+                (1280, 720),
+                vmaf_args,
+                scale_distorted=False,
+            )
+            return cmd[cmd.index("-lavfi") + 1]
+
+        self.assertNotIn(":feature=", filtergraph(False, False))
+        self.assertIn(":feature=name=psnr", filtergraph(True, False))
+        self.assertNotIn("float_ssim", filtergraph(True, False))
+        self.assertIn(":feature=name=float_ssim", filtergraph(False, True))
+        self.assertNotIn("name=psnr", filtergraph(False, True))
+        self.assertIn(":feature=name=psnr|name=float_ssim", filtergraph(True, True))
 
     def test_bitrate_lookup_can_skip_packet_scan(self):
         """scan_packets=False uses stream metadata without invoking ffprobe on packets."""
@@ -421,7 +452,7 @@ class TestResults(unittest.TestCase):
         rows = [original, transcode]
         columns = {c.name: c for c in get_columns("crf", ["VMAF"], 3)}
         self.assertEqual(columns["Size"].text(transcode), "1.000 KB (50.0%)")
-        self.assertEqual(columns["VMAF (1% Low)"].text(transcode), "90.100")
+        self.assertEqual(columns["VMAF (1st Percentile)"].text(transcode), "90.100")
 
         with tempfile.TemporaryDirectory() as tmp:
             csv_path = Path(tmp) / "results.csv"
@@ -432,7 +463,7 @@ class TestResults(unittest.TestCase):
             with open(csv_path, encoding="utf-8") as f:
                 csv_rows = list(csv.DictReader(f))
             self.assertEqual(len(csv_rows), 2)
-            self.assertEqual(csv_rows[1]["VMAF (1% Low)"], "90.100")
+            self.assertEqual(csv_rows[1]["VMAF (1st Percentile)"], "90.100")
             self.assertEqual(csv_rows[1]["VMAF Min"], "88.000")
 
             payload = json.loads(json_path.read_text(encoding="utf-8"))
@@ -460,7 +491,7 @@ class TestResults(unittest.TestCase):
 class TestNotes(unittest.TestCase):
     """The notes underneath the table."""
 
-    def notes(self, hdr_format: str | None = None, **disabled: bool) -> str:
+    def notes(self, hdr_format: str | None = None, **enabled: bool) -> str:
         """Return the notes as one string, with the default arguments apart from these."""
         args = Namespace(
             transcode_length=None,
@@ -469,22 +500,22 @@ class TestNotes(unittest.TestCase):
             output_options=None,
             video_filters=None,
             n_subsample=1,
-            disable_psnr=disabled.get("disable_psnr", False),
-            disable_ssim=disabled.get("disable_ssim", False),
+            psnr=enabled.get("psnr", False),
+            ssim=enabled.get("ssim", False),
         )
         return "\n".join(get_notes("clip.mp4", [], hdr_format, args))
 
     def test_psnr_and_ssim_are_described_as_luma_only(self):
         """The notes say that PSNR (Y) and SSIM (Y) only use the luma, if they're calculated."""
-        self.assertIn(
-            "PSNR (Y) and SSIM (Y) are calculated from the luma (brightness) channel only.",
-            self.notes(),
-        )
+        self.assertNotIn("luma", self.notes())
         self.assertIn(
             "SSIM (Y) is calculated from the luma (brightness) channel only.",
-            self.notes(disable_psnr=True),
+            self.notes(ssim=True),
         )
-        self.assertNotIn("luma", self.notes(disable_psnr=True, disable_ssim=True))
+        self.assertIn(
+            "PSNR (Y) and SSIM (Y) are calculated from the luma (brightness) channel only.",
+            self.notes(psnr=True, ssim=True),
+        )
 
     def test_hdr_warning(self):
         """HDR videos get a warning, because the VMAF models were made for SDR video."""
@@ -775,14 +806,12 @@ class TestEndToEnd(unittest.TestCase):
         """-p crf -v 30 40 compares two CRF values, using the first second of the video (-t 1)."""
         output = self.run_vqm("-p", "crf", "-v", "30", "40", "-t", "1", "-P")
         for crf in ("30", "40"):
-            self.assert_scores(f"libx264_crf_{crf}", ["vmaf", "psnr_y", "float_ssim"])
+            self.assert_scores(f"libx264_crf_{crf}", ["vmaf"])
         # -t 1 cuts the video, so the report has a row for the cut "Reference Video".
         self.assert_report(
             "Reference Video",
             "Only the first 1s was used.",
-            "VMAF (1% Low)",
-            "PSNR (Y)",
-            "PSNR (Y) and SSIM (Y) are calculated from the luma (brightness) channel only.",
+            "VMAF (1st Percentile)",
         )
         # -P prints the table.
         self.assertIn("Time Taken (s)", output)
@@ -790,19 +819,19 @@ class TestEndToEnd(unittest.TestCase):
     def test_combination_mode(self):
         """-c compares two combinations of presets and CRF values."""
         self.run_vqm("-c", "preset ultrafast crf 30,preset veryfast crf 40", "-t", "1")
-        self.assert_scores("libx264_preset_ultrafast_crf_30", ["vmaf", "psnr_y", "float_ssim"])
-        self.assert_scores("libx264_preset_veryfast_crf_40", ["vmaf", "psnr_y", "float_ssim"])
+        self.assert_scores("libx264_preset_ultrafast_crf_30", ["vmaf"])
+        self.assert_scores("libx264_preset_veryfast_crf_40", ["vmaf"])
         self.assert_report("-preset ultrafast -crf 30")
 
     def test_overview_mode(self):
         """Overview Mode takes a 1s clip every 20s and compares the transcodes of them."""
         self.run_vqm("-p", "crf", "-v", "40", "--interval", "20", "-cl", "1")
         self.assertTrue((self.output_folder / "Overview_Video.mkv").exists())
-        self.assert_scores("libx264_crf_40", ["vmaf", "psnr_y", "float_ssim"])
+        self.assert_scores("libx264_crf_40", ["vmaf"])
         self.assert_report("Overview Mode: a 1s clip was taken every 20s.")
 
     def test_options(self):
-        """Disabled metrics, the 4K model, n_subsample and a video filter, used together."""
+        """Opt-in PSNR/SSIM, the 4K model, n_subsample and a video filter, used together."""
         self.run_vqm(
             "-p",
             "crf",
@@ -810,28 +839,35 @@ class TestEndToEnd(unittest.TestCase):
             "40",
             "-t",
             "1",
-            "--disable-psnr",
-            "--disable-ssim",
+            "--psnr",
+            "--ssim",
             "--4k-model",
             "-n",
             "2",
             "-vf",
             "hflip",
         )
-        # PSNR and SSIM are disabled, so only VMAF is calculated.
-        self.assert_scores("libx264_crf_40", ["vmaf"])
-        self.assert_report("libvmaf n_subsample: 2", "Filter(s) applied", "vmaf_4k_v0.6.1.json")
+        # PSNR and SSIM are enabled, so VMAF, PSNR, and SSIM are all calculated.
+        self.assert_scores("libx264_crf_40", ["vmaf", "psnr_y", "float_ssim"])
+        self.assert_report(
+            "PSNR (Y)",
+            "SSIM (Y)",
+            "PSNR (Y) and SSIM (Y) are calculated from the luma (brightness) channel only.",
+            "libvmaf n_subsample: 2",
+            "Filter(s) applied",
+            "vmaf_4k_v0.6.1.json",
+        )
 
     def test_phone_model(self):
         """The phone model works. It is passed to libvmaf as an extra model option."""
         self.run_vqm("-p", "crf", "-v", "40", "-t", "1", "--phone-model")
-        self.assert_scores("libx264_crf_40", ["vmaf", "psnr_y", "float_ssim"])
+        self.assert_scores("libx264_crf_40", ["vmaf"])
         self.assert_report("vmaf_v0.6.1.json (phone model)")
 
     def test_neg_model_and_exports(self):
         """--neg-model works with --csv and --json export."""
         self.run_vqm("-p", "crf", "-v", "35", "40", "-t", "1", "--neg-model", "--csv", "--json")
-        self.assert_scores("libx264_crf_35", ["vmaf", "psnr_y", "float_ssim"])
+        self.assert_scores("libx264_crf_35", ["vmaf"])
         self.assert_report("vmaf_v0.6.1neg.json")
 
         csv_path = self.output_folder / "results.csv"
@@ -855,8 +891,8 @@ class TestEndToEnd(unittest.TestCase):
             "1",
             "--delete-transcodes",
         )
-        self.assert_scores("libx264_preset_ultrafast_crf_35", ["vmaf", "psnr_y", "float_ssim"])
-        self.assert_scores("libx265_preset_ultrafast_crf_35", ["vmaf", "psnr_y", "float_ssim"])
+        self.assert_scores("libx264_preset_ultrafast_crf_35", ["vmaf"])
+        self.assert_scores("libx265_preset_ultrafast_crf_35", ["vmaf"])
         self.assertFalse(
             (
                 self.output_folder
@@ -903,7 +939,7 @@ class TestEndToEnd(unittest.TestCase):
             "-i", str(rotated_video), "-o", str(self.output_folder), "-p", "crf", "-v", "40"
         )
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assert_scores("libx264_crf_40", ["vmaf", "psnr_y", "float_ssim"])
+        self.assert_scores("libx264_crf_40", ["vmaf"])
         # Both videos are 720x1280 when decoded, so there is no resolution mismatch.
         self.assertNotIn("Warning", result.stdout)
 
@@ -950,7 +986,7 @@ class TestEndToEnd(unittest.TestCase):
         self.assertIn("Skipping quality metrics calculation", output)
 
         # The scores are recalculated if the settings change.
-        output = self.run_vqm("-p", "crf", "-v", "40", "-t", "1", "-st", "-sl", "--disable-ssim")
+        output = self.run_vqm("-p", "crf", "-v", "40", "-t", "1", "-st", "-sl", "--psnr")
         self.assertIn("calculated with different settings", output)
         self.assert_scores("libx264_crf_40", ["vmaf", "psnr_y"])
 

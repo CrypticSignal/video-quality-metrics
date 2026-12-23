@@ -78,7 +78,7 @@ def format_summary_stats(row: ResultRow, decimal_places: int) -> str:
     if "VMAF" in row.mean_scores:
         parts.append(f"Mean: {row.mean_scores['VMAF']:.{decimal_places}f}")
     if row.vmaf_low is not None:
-        parts.append(f"1% Low: {row.vmaf_low:.{decimal_places}f}")
+        parts.append(f"1st Percentile: {row.vmaf_low:.{decimal_places}f}")
     if row.vmaf_min is not None:
         parts.append(f"Min: {row.vmaf_min:.{decimal_places}f}")
     if row.vmaf_harmonic is not None:
@@ -138,9 +138,10 @@ def write_report(
 </head>
 <body>
 <h1>{escape(title)}</h1>
-<p>{escape("/".join(metrics))} values are the mean of the per-frame scores (VMAF (1% Low) is
-the 1st percentile). The per-frame graphs below show any dips in quality. The best values are in
-green. Click a column's heading to sort the transcodes by it.</p>
+<p>{escape("/".join(metrics))} values are the mean of the per-frame scores. VMAF (1st Percentile)
+is the score at or below which the worst 1% of frames fall (99% of frames scored at or above it).
+The per-frame graphs below show any dips in quality. The best values are in green. Click a
+column's heading to sort the transcodes by it.</p>
 <div class="table-wrap">
 <table>
 <thead><tr>{headings}</tr></thead>

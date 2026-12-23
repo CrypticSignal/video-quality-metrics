@@ -13,9 +13,9 @@ LIBVMAF_NAMES = {"VMAF": "vmaf", "PSNR (Y)": "psnr_y", "SSIM (Y)": "float_ssim"}
 
 def enabled_metrics(args: Namespace) -> list[str]:
     metrics = ["VMAF"]
-    if not args.disable_psnr:
+    if args.psnr:
         metrics.append("PSNR (Y)")
-    if not args.disable_ssim:
+    if args.ssim:
         metrics.append("SSIM (Y)")
     return metrics
 

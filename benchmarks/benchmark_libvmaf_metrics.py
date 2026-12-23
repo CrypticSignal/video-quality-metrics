@@ -1,4 +1,4 @@
-"""Benchmark the effect of --disable-psnr and --disable-ssim on libvmaf runtime."""
+"""Benchmark the effect of --psnr and --ssim on libvmaf runtime."""
 
 import argparse
 import os
@@ -19,10 +19,10 @@ from video_info import get_resolution, probe  # noqa: E402
 DEFAULT_VIDEO = REPO_ROOT / "ForBiggerFun.mp4"
 
 CASES = [
-    ("VMAF + PSNR + SSIM (default)", False, False),
-    ("VMAF + SSIM (--disable-psnr)", True, False),
-    ("VMAF + PSNR (--disable-ssim)", False, True),
-    ("VMAF only (--disable-psnr --disable-ssim)", True, True),
+    ("VMAF only (default)", False, False),
+    ("VMAF + PSNR (--psnr)", True, False),
+    ("VMAF + SSIM (--ssim)", False, True),
+    ("VMAF + PSNR + SSIM (--psnr --ssim)", True, True),
 ]
 
 
@@ -186,15 +186,15 @@ def main() -> None:
         )
 
         time_col = "Median" if args.runs > 1 else "Time"
-        print(f"{'Configuration':42s} | {time_col:>8s} | {'Speedup':>8s} | {'Saved':>7s}")
-        print("-" * 74)
+        print(f"{'Configuration':38s} | {time_col:>8s} | {'Relative':>8s} | {'Overhead':>8s}")
+        print("-" * 71)
 
         baseline: float | None = None
-        for index, (label, disable_psnr, disable_ssim) in enumerate(CASES):
+        for index, (label, psnr, ssim) in enumerate(CASES):
             json_path = tmp_dir / f"metrics_{index}.json"
             vmaf_args = Namespace(
-                disable_psnr=disable_psnr,
-                disable_ssim=disable_ssim,
+                psnr=psnr,
+                ssim=ssim,
                 n_subsample=args.n_subsample,
                 n_threads=args.n_threads,
                 phone_model=args.phone_model,
@@ -215,9 +215,9 @@ def main() -> None:
             if baseline is None:
                 baseline = elapsed
 
-            speedup = baseline / elapsed if elapsed > 0 else float("inf")
-            saved_pct = ((baseline - elapsed) / baseline * 100.0) if baseline > 0 else 0.0
-            print(f"{label:42s} | {elapsed:7.3f}s | {speedup:7.2f}x | {saved_pct:6.1f}%")
+            relative = elapsed / baseline if baseline > 0 else float("inf")
+            overhead_pct = ((elapsed - baseline) / baseline * 100.0) if baseline > 0 else 0.0
+            print(f"{label:38s} | {elapsed:7.3f}s | {relative:7.2f}x | {overhead_pct:+7.1f}%")
 
 
 if __name__ == "__main__":

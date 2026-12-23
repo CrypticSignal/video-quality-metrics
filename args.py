@@ -37,7 +37,7 @@ def number(
 
 
 parser = ArgumentParser(
-    description="Compare VMAF, PSNR (Y) and SSIM (Y) across FFmpeg encoder settings.",
+    description="Compare VMAF (and optionally PSNR (Y) and SSIM (Y)) across encoder settings.",
     formatter_class=RawTextHelpFormatter,
 )
 
@@ -53,15 +53,15 @@ overview_mode_args = parser.add_argument_group("Overview Mode Arguments")
 vmaf_args = parser.add_argument_group("VMAF Arguments")
 
 general_args.add_argument(
-    "--disable-psnr",
+    "--psnr",
     action="store_true",
-    help="Disable PSNR calculation.",
+    help="Also calculate PSNR (Y).",
 )
 
 general_args.add_argument(
-    "--disable-ssim",
+    "--ssim",
     action="store_true",
-    help="Disable SSIM calculation (noticeably speeds up libvmaf if only VMAF/PSNR is needed).",
+    help="Also calculate SSIM (Y) (noticeably slows down libvmaf).",
 )
 
 general_args.add_argument(

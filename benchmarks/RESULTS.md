@@ -64,11 +64,11 @@ Layout mode comparison (10 plots × 10,000 frames):
 
 Input: full `ForBiggerFun.mp4` (1280×720, 60s) compared against a single `libx264` (`-preset veryfast -crf 23`) transcode, with `n_subsample=1` and `n_threads=4` (FFmpeg master with `libvmaf`).
 
-| Configuration | Wall Time | Speedup | Time Saved |
+| Configuration | Wall Time | Relative | Overhead |
 | --- | ---: | ---: | ---: |
-| `VMAF + PSNR + SSIM` (default) | 28.825s | 1.00× | 0.0% |
-| `VMAF + SSIM` (`--disable-psnr`) | 26.237s | 1.10× | 9.0% |
-| `VMAF + PSNR` (`--disable-ssim`) | 17.517s | 1.65× | 39.2% |
-| **`VMAF` only (`--disable-psnr --disable-ssim`)** | **16.987s** | **1.70×** | **41.1%** |
+| **`VMAF` only (default)** | **16.987s** | **1.00×** | **+0.0%** |
+| `VMAF + PSNR` (`--psnr`) | 17.517s | 1.03× | +3.1% |
+| `VMAF + SSIM` (`--ssim`) | 26.237s | 1.54× | +54.5% |
+| `VMAF + PSNR + SSIM` (`--psnr --ssim`) | 28.825s | 1.70× | +69.7% |
 
-**Takeaway:** Disabling SSIM (`--disable-ssim`) accounts for the vast majority of the speedup (**1.65× faster**, saving **39.2%** of `libvmaf` wall time), while also disabling PSNR (`--disable-psnr`) brings total speedup to **1.70×** (**41.1%** saved).
+**Takeaway:** Calculating SSIM (`--ssim`) adds **+54.5%** to `libvmaf` wall time (and **+69.7%** together with `--psnr`, i.e. 1.70× slower than VMAF-only). For this reason, VQM calculates VMAF only by default, and PSNR/SSIM are opt-in via `--psnr` and `--ssim`.
