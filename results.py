@@ -24,7 +24,8 @@ class ResultRow:
     bitrate_source: str | None  # The bitrate's confidence and method.
     transcode_time: float | None = None  # None if the video wasn't transcoded this time.
     mean_scores: dict[str, float] = field(default_factory=dict)  # Only set for transcodes.
-    per_frame_graphs: dict[str, str] = field(default_factory=dict)  # Metric -> PNG data URI.
+    frame_numbers: list[int] = field(default_factory=list)  # Frame indices from libvmaf.
+    per_frame_scores: dict[str, list[float]] = field(default_factory=dict)  # Metric -> scores.
     encoder: str | None = None  # The encoder used to create this transcode.
     vmaf_low: float | None = None  # 1st percentile VMAF score.
     vmaf_min: float | None = None  # Minimum per-frame VMAF score.
