@@ -17,7 +17,6 @@ from ffmpeg_tasks import (
     transcode,
     vmaf_model_path,
 )
-from graphs import plot_mean_vmaf_graph, plot_per_frame_graph
 from metrics import enabled_metrics, harmonic_mean_score, percentile, read_per_frame_scores
 from reference_video import create_overview_video, cut_video
 from report import write_report
@@ -32,6 +31,7 @@ from utils import VERSION_DATE, exit_program, line, log, setup_logging
 from video_info import (
     count_video_frames,
     get_frame_rate,
+    get_frame_rate_value,
     get_hdr_format,
     get_resolution,
     get_video_bitrate_and_frames,
@@ -367,20 +367,6 @@ def warn_if_mismatched(
     return resolution
 
 
-def compute_shared_y_limits(metric: str, all_scores: list[float]) -> tuple[float, float]:
-    """Return shared (y_min, y_max) limits so per-frame graphs are directly comparable."""
-    low, high = min(all_scores), max(all_scores)
-    min_pad = 0.002 if metric == "SSIM (Y)" else 0.5
-    pad = max((high - low) * 0.05, min_pad)
-    y_min = max(0.0, low - pad)
-    y_max = high + pad
-    if metric == "VMAF":
-        y_max = min(100.0, y_max)
-    elif metric == "SSIM (Y)":
-        y_max = min(1.0, y_max)
-    return y_min, y_max
-
-
 def run_comparison(
     comparison: Comparison,
     reference_video: str | Path,
@@ -390,7 +376,7 @@ def run_comparison(
     output_folder: Path,
     metrics: list[str],
     args: Namespace,
-) -> tuple[ResultRow, list[int], dict[str, list[float]]]:
+) -> ResultRow:
     """Transcode the reference video, calculate the quality metrics and return the table row."""
     folder = output_folder / comparison.name
     folder.mkdir(exist_ok=True)
@@ -447,6 +433,8 @@ def run_comparison(
         save_settings(json_path, settings)
 
     frame_numbers, scores = read_per_frame_scores(json_path, metrics, data=metrics_data)
+    row.frame_numbers = frame_numbers
+    row.per_frame_scores = scores
     for metric in metrics:
         row.mean_scores[metric] = fmean(scores[metric])
 
@@ -459,7 +447,7 @@ def run_comparison(
         transcoded_video.unlink(missing_ok=True)
         log.info(f"Deleted transcoded video: {transcoded_video}")
 
-    return row, frame_numbers, scores
+    return row
 
 
 def hdr_warning(filename: str, hdr_format: str) -> str:
@@ -595,8 +583,9 @@ def process_video(
     first_column = "Combination" if args.combinations else args.parameter.lstrip("-")
     title = f"Video Quality Metrics: {filename}"
     report_path = output_folder / "report.html"
+    reference_fps = get_frame_rate_value(reference_info)
 
-    def write_results(mean_vmaf_graph: str | None = None) -> None:
+    def write_results() -> None:
         write_report(
             report_path,
             title,
@@ -604,15 +593,15 @@ def process_video(
             metrics,
             rows,
             get_notes(filename, rows, hdr_format, args),
-            mean_vmaf_graph,
             args.decimal_places,
+            fps=reference_fps,
+            n_subsample=args.n_subsample,
         )
 
     reference_resolution = get_resolution(reference_video, args.video_filters, info=reference_info)
     log.info(f"Comparing: {', '.join(c.label for c in comparisons)}")
-    transcode_data: list[tuple[ResultRow, list[int], dict[str, list[float]]]] = []
     for comparison in comparisons:
-        row, frame_numbers, scores = run_comparison(
+        row = run_comparison(
             comparison,
             reference_video,
             reference_size,
@@ -623,39 +612,8 @@ def process_video(
             args,
         )
         rows.append(row)
-        transcode_data.append((row, frame_numbers, scores))
         # Write the results after each comparison so that they are kept if the program stops.
         write_results()
-
-    # Plot per-frame graphs in a single pass once all comparisons finish, using shared y-axis
-    # bounds when comparing 2+ transcodes so curves are directly comparable without plotting twice.
-    use_shared_y = len(transcode_data) >= 2
-    for metric in metrics:
-        y_limits = (
-            compute_shared_y_limits(
-                metric, [score for _, _, scores in transcode_data for score in scores[metric]]
-            )
-            if use_shared_y
-            else None
-        )
-        for row, frame_numbers, scores in transcode_data:
-            row.per_frame_graphs[metric] = plot_per_frame_graph(
-                metric,
-                frame_numbers,
-                scores[metric],
-                f"{row.mean_scores[metric]:.{args.decimal_places}f}",
-                args.n_subsample,
-                y_limits=y_limits,
-            )
-
-    transcodes = [row for row in rows if row.is_transcode]
-    mean_vmaf_graph = plot_mean_vmaf_graph(
-        first_column,
-        [row.label for row in transcodes],
-        [row.mean_scores["VMAF"] for row in transcodes],
-        args.decimal_places,
-    )
-    write_results(mean_vmaf_graph)
 
     notes = get_notes(filename, rows, hdr_format, args)
     if args.csv:

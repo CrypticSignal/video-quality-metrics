@@ -4,9 +4,13 @@ The end-to-end tests run main.py on ForBiggerFun.mp4, so they need FFmpeg with t
 filter. They are skipped if FFmpeg doesn't have it. The other tests only need the requirements.
 """
 
+import base64
 import csv
+import gzip
 import json
 import os
+import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -31,6 +35,7 @@ from reference_video import (
     estimate_overview_size_bytes,
     overview_codec_options,
 )
+from report import encode_per_frame_data, write_report
 from results import (
     ResultRow,
     describe_bitrate_sources,
@@ -42,6 +47,7 @@ from results import (
 from utils import format_si
 from video_info import (
     get_frame_rate,
+    get_frame_rate_value,
     get_hdr_format,
     get_resolution_from_info,
     get_video_bitrate_and_frames,
@@ -180,9 +186,11 @@ class TestVideoInfoAndCommands(unittest.TestCase):
             ]
         }
         self.assertEqual(get_frame_rate(info), "30/1 (30.000)")
+        self.assertEqual(get_frame_rate_value(info), 30.0)
 
         bad_info = {"streams": [{"codec_type": "video", "r_frame_rate": "0/0"}]}
         self.assertEqual(get_frame_rate(bad_info), "N/A")
+        self.assertIsNone(get_frame_rate_value(bad_info))
 
     def test_build_transcode_command_defaults_and_overrides(self):
         """Audio is copied by default, and user options override libaom-av1 defaults."""
@@ -529,6 +537,122 @@ class TestResults(unittest.TestCase):
             describe_bitrate_sources(different),
             ["Video bitrate:", "  a: confidence = high", "  b: confidence = low"],
         )
+
+
+class TestReport(unittest.TestCase):
+    """Self-contained interactive HTML report generation and binary per-frame encoding."""
+
+    def test_encode_per_frame_data_roundtrip(self):
+        """Per-frame scores round-trip through gzipped Float32 packing for uniform & irregular frames."""
+        row_uniform = ResultRow(
+            "fast",
+            "h264",
+            1000,
+            500_000,
+            None,
+            mean_scores={"VMAF": 96.0, "SSIM (Y)": 0.992},
+            frame_numbers=[0, 2, 4],
+            per_frame_scores={"VMAF": [95.25, 96.5, 96.25], "SSIM (Y)": [0.99, 0.993, 0.993]},
+        )
+        row_irregular = ResultRow(
+            "slow",
+            "h264",
+            900,
+            450_000,
+            None,
+            mean_scores={"VMAF": 97.0, "SSIM (Y)": 0.995},
+            frame_numbers=[0, 1, 5],
+            per_frame_scores={"VMAF": [96.0, 97.5, 97.5], "SSIM (Y)": [0.994, 0.995, 0.996]},
+        )
+
+        encoded = encode_per_frame_data([row_uniform, row_irregular], ["VMAF", "SSIM (Y)"])
+        self.assertIsNotNone(encoded)
+        assert encoded is not None
+
+        self.assertEqual(encoded["frameSpecs"][0], {"start": 0, "step": 2, "count": 3})
+        self.assertEqual(encoded["frameSpecs"][1], {"frames": [0, 1, 5]})
+
+        raw = gzip.decompress(base64.b64decode(encoded["blob"]))
+        floats = struct.unpack(f"<{len(raw) // 4}f", raw)
+
+        offset, length = encoded["series"]["VMAF"][0]
+        self.assertEqual(length, 3)
+        for actual, expected in zip(floats[offset : offset + length], [95.25, 96.5, 96.25]):
+            self.assertAlmostEqual(actual, expected, places=5)
+
+        offset_s, length_s = encoded["series"]["SSIM (Y)"][1]
+        for actual, expected in zip(floats[offset_s : offset_s + length_s], [0.994, 0.995, 0.996]):
+            self.assertAlmostEqual(actual, expected, places=5)
+
+    def test_write_report_structure_defaults_and_escaping(self):
+        """report.html has Size/Time trade-off tabs only, nothing selected by default, and safe JSON."""
+        original = ResultRow("Original Video", "h264", 20_000_000, 2_000_000, None)
+        reference = ResultRow("Reference Video", "utvideo", 5_000_000, 10_000_000, None)
+        t1 = ResultRow(
+            "preset </script>",
+            "h264",
+            1_500_000,
+            1_200_000,
+            None,
+            transcode_time=None,
+            mean_scores={"VMAF": 96.5, "PSNR (Y)": 44.2},
+            frame_numbers=[0, 1, 2],
+            per_frame_scores={"VMAF": [95.0, 97.0, 97.5], "PSNR (Y)": [43.0, 44.5, 45.1]},
+            vmaf_low=95.0,
+            vmaf_min=95.0,
+            vmaf_harmonic=96.48,
+        )
+        t2 = ResultRow(
+            "medium",
+            "h264",
+            1_800_000,
+            1_400_000,
+            None,
+            transcode_time=12.5,
+            mean_scores={"VMAF": 97.5, "PSNR (Y)": 45.0},
+            frame_numbers=[0, 1, 2],
+            per_frame_scores={"VMAF": [96.0, 98.0, 98.5], "PSNR (Y)": [44.0, 45.2, 45.8]},
+            vmaf_low=96.0,
+            vmaf_min=96.0,
+            vmaf_harmonic=97.48,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = Path(tmp) / "report.html"
+            write_report(
+                report_path,
+                "Video Quality Metrics: test</script>.mp4",
+                "preset",
+                ["VMAF", "PSNR (Y)"],
+                [original, reference, t1, t2],
+                ["Original File: test.mp4"],
+                decimal_places=3,
+                fps=24.0,
+                n_subsample=1,
+            )
+            html = report_path.read_text(encoding="utf-8")
+
+        self.assertIn("Mean VMAF", html)
+        self.assertIn('data-scatter-x="size"', html)
+        self.assertIn('data-scatter-x="time"', html)
+        self.assertNotIn('data-scatter-x="bitrate"', html)
+        # Nothing selected in the Per-Frame Explorer by default.
+        self.assertIn("active: new Set()", html)
+        self.assertIn('<strong id="active-count">0</strong>', html)
+        # Metric tabs appear for multi-metric reports.
+        self.assertIn('data-pf-metric="VMAF"', html)
+        self.assertIn('data-pf-metric="PSNR (Y)"', html)
+        # No raw </script> inside the embedded JSON payload.
+        match = re.search(r'<script id="vqm-data" type="application/json">(.*?)</script>', html)
+        self.assertIsNotNone(match)
+        assert match is not None
+        self.assertNotIn("</script>", match.group(1))
+        payload = json.loads(match.group(1))
+        self.assertEqual(payload["referenceSize"], 5_000_000)
+        self.assertEqual(payload["referenceLabel"], "Reference")
+        self.assertEqual(payload["transcodes"][0]["label"], "preset </script>")
+        self.assertIsNone(payload["transcodes"][0]["time"])
+        self.assertEqual(payload["fps"], 24.0)
 
 
 class TestNotes(unittest.TestCase):

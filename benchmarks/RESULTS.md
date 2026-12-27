@@ -34,7 +34,11 @@ Input: 12 × 1s clips taken every 5s from `ForBiggerFun.mp4`.
 | Parallel (4) `ffv1 -level 3 -coder 0 -slices 16` | 3.448s | 2.1× |
 | **Parallel (4) `utvideo`** | **1.402s** | **5.1×** |
 
-## 3. Matplotlib Per-Frame Graph Plotting (`benchmark_plotting.py`)
+## 3. Matplotlib Per-Frame Graph Plotting (historical)
+
+_Note: Matplotlib rendering (`graphs.py` / `benchmark_plotting.py`) was subsequently replaced by
+interactive inline HTML5 Canvas charts in `report.py`, eliminating Matplotlib from runtime
+dependencies and generating reports in milliseconds._
 
 Simulated 5 comparisons × 3 metrics = 15 graphs, 10,000 frames each.
 

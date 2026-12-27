@@ -158,11 +158,11 @@ def count_video_frames(video_path: str | Path) -> int | None:
     return int(output) if output.isdigit() else None
 
 
-def get_frame_rate(info: dict) -> str:
-    """Return the frame rate of the first video stream, e.g. "24000/1001 (23.976)"."""
+def _get_frame_rate_fraction(info: dict) -> tuple[str, float] | None:
+    """Return the first valid (fraction_str, fps) pair for the video stream, or None."""
     video_stream = get_video_stream(info)
     if video_stream is None:
-        return "N/A"
+        return None
     for key in ("r_frame_rate", "avg_frame_rate"):
         fraction = video_stream.get(key)
         if not fraction:
@@ -172,8 +172,23 @@ def get_frame_rate(info: dict) -> str:
         except (ValueError, ZeroDivisionError):
             continue
         if fps > 0:
-            return f"{fraction} ({fps:.3f})"
-    return "N/A"
+            return fraction, fps
+    return None
+
+
+def get_frame_rate_value(info: dict) -> float | None:
+    """Return the numeric frame rate of the first video stream, or None if unavailable."""
+    result = _get_frame_rate_fraction(info)
+    return result[1] if result is not None else None
+
+
+def get_frame_rate(info: dict) -> str:
+    """Return the frame rate of the first video stream, e.g. "24000/1001 (23.976)"."""
+    result = _get_frame_rate_fraction(info)
+    if result is None:
+        return "N/A"
+    fraction, fps = result
+    return f"{fraction} ({fps:.3f})"
 
 
 def get_video_bitrate_and_frames(
