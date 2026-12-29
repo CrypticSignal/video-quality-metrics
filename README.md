@@ -1,12 +1,19 @@
 # Video Quality Metrics (VQM)
-Uses FFmpeg to benchmark video encoders by comparing VMAF (and optionally PSNR and SSIM) across different encoder settings.
+
+VQM uses FFmpeg to benchmark video encoders. It takes an input video (or multiple videos via a glob pattern), transcodes it with different encoder settings that you specify, and compares each transcode against the original using [VMAF](https://github.com/Netflix/vmaf) (and optionally PSNR and SSIM), alongside encode time, file size, and video bitrate.
+
+For example, you can use VQM to:
+- **Compare values of a single encoder parameter** — e.g. test `libx264` across presets (`veryslow`, `slower`, `slow`, `medium`, `fast`, `faster`, `veryfast`, `superfast`, `ultrafast`), compare `crf` values (`20`, `22`, `24`), or compare hardware encoder quality modes (`balanced`, `speed`, `quality` with `h264_amf`).
+- **Compare multiple encoders side by side** — e.g. encode with both `libx264` and `libx265` across the same `crf` values (`22`, `24`, `26`) to compare quality, file size, and encoding speed.
+- **Compare combinations of parameters** — e.g. compare `-preset slow -crf 24` against `-preset medium -crf 23` using [Combination Mode](#combination-mode).
+- **Benchmark long videos faster** — create a shorter lossless reference video (by sampling short clips at regular intervals with [Overview Mode](#overview-mode), or taking only the first *x* seconds with `-t`) that is transcoded with the specified encoder settings and against which VMAF (and optionally PSNR and SSIM) is computed.
 
 ## Quick Links
 - [What does VQM produce?](#what-does-vqm-produce)
 - [Requirements](#requirements)
 - [Usage](#usage)
-- [Overview Mode](#overview-mode)
 - [Combination Mode](#combination-mode)
+- [Overview Mode](#overview-mode)
 - [Available Arguments](#available-arguments)
 - [FFmpeg Builds](#ffmpeg-builds)
 - [About the model files](#about-the-model-files)
@@ -14,82 +21,54 @@ Uses FFmpeg to benchmark video encoders by comparing VMAF (and optionally PSNR a
 - [Running the Tests](#running-the-tests)
 
 ## What does VQM produce?
-VQM produces a self-contained HTML report named `report.html`, which you can open in any web browser (when VQM finishes, it prints the path of the report). You can download and open [`example_report/report.html`](example_report/report.html) to see a real report generated from `ForBiggerFun.mp4`.
+VQM produces a self-contained HTML report named `report.html` that you can open in any web browser (when VQM finishes, it prints the path to the report). All data and interactive charts are embedded directly in `report.html` with no external dependencies or internet connection required, so it remains a single file that you can share.
 
-The report contains:
-- A table of the results (see below). The highest VMAF, VMAF (1st Percentile), and (when enabled) PSNR (Y) and SSIM (Y) values are highlighted in green. You can click a column's heading to sort the transcodes by it, or click a transcode row to toggle it in the per-frame explorer.
-- Notes underneath the table, such as the codec of the original video, the encoder(s) used to transcode it, the VMAF model and the FFmpeg options used.
-- An interactive quality comparison bar chart (switchable between Mean VMAF, 1st Percentile, Min VMAF, and — when enabled — PSNR (Y) and SSIM (Y)). Click a bar to toggle it in the per-frame explorer.
-- A Quality vs. Trade-off scatter plot comparing Mean VMAF against File Size or Encode Time, with a Pareto-optimal frontier curve. Click a point to toggle it in the per-frame explorer.
-- An interactive Per-Frame Explorer (starts with nothing selected by default) where you can select transcodes to overlay on the same axes, hover for per-frame scores and timestamps, drag/scroll to zoom into dips, or jump straight to the worst-scoring frame (supports VMAF and, when enabled with `--psnr` / `--ssim`, PSNR (Y) and SSIM (Y)).
+You can download and open [`example_report/report.html`](example_report/report.html) to explore a real report generated from `ForBiggerFun.mp4` (the sample video included in this repo) with:
+```bash
+python main.py -i ForBiggerFun.mp4 -e libx264 -p preset -v veryslow slower slow medium fast faster veryfast superfast ultrafast
+```
 
-All data and interactive charts are embedded directly in `report.html` (no external dependencies or internet connection required), so it remains a single file that you can share. You can also pass `--csv` and/or `--json` to save machine-readable `results.csv` / `results.json` files in the output folder.
+The screenshots below are from that example report and show each part of `report.html`:
 
-The table contains the following for the original video and each encoder setting:
+### Summary results table & notes
+The summary table compares the original video against each encoder setting. When using `-t` or [Overview Mode](#overview-mode), it also includes a row for the shorter reference video — the lossless video created from the input video that is transcoded with the specified encoder settings and what VMAF (and optionally PSNR and SSIM) is computed against:
 - Parameter value or combination
 - Time taken to transcode the video (seconds)
-- Size of the video
-- Video bitrate
+- File size and video bitrate
 - Mean [Video Multimethod Assessment Fusion (VMAF)](https://github.com/Netflix/vmaf)
 - VMAF (1st Percentile) — the score at or below which the worst 1% of frames fall (99% of frames scored at or above it)
 - Mean Peak Signal-to-Noise Ratio (PSNR) — optional, enabled with `--psnr`
 - Mean Structural Similarity Index (SSIM) — optional, enabled with `--ssim`
 
-Only VMAF is computed by default for faster `libvmaf` execution (see [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md)). When enabled, PSNR and SSIM are computed from the luma (brightness) channel only, so they are labelled "PSNR (Y)" and "SSIM (Y)". VMAF also only uses the luma.
+The highest VMAF, VMAF (1st Percentile), and (when enabled) PSNR (Y) and SSIM (Y) values are highlighted in green. Click any column heading to sort the transcodes, or click a transcode row to toggle it in the Per-Frame Explorer. Notes underneath the table record the original video codec, encoder(s), FFmpeg options, VMAF model, and `libvmaf` subsampling settings. You can also pass `-P` / `--print` to print the same summary table and notes in the terminal.
 
-Audio is stream-copied by default (`-c:a copy`) so transcode timing and output sizes reflect video encoding rather than audio re-encoding; you can override this via `--output-options` (e.g. `--output-options="-an"` or `--output-options="-c:a aac -b:a 128k"`).
+![Summary results table](example_graphs/Results%20table.png)
 
-The VMAF models were made for SDR video. If the input video is HDR (PQ or HLG), VQM warns that the VMAF scores may not reflect the quality that people see.
-
-If you use the `-t` argument or Overview Mode, the table also contains a row for the reference video, i.e. the shorter video that was transcoded.
-
-If you also pass `-P` / `--print`, the same table is printed in the terminal. Here's the terminal output from the same run that generated [`example_report/report.html`](example_report/report.html):
-```
-┏━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ preset         ┃ Time Taken (s) ┃      Size ┃ Video Bitrate ┃   VMAF ┃ VMAF (1st Percentile) ┃
-┡━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━┩
-│ Original Video │              - │ 12.917 MB │    1.526 Mbps │      - │                     - │
-├────────────────┼────────────────┼───────────┼───────────────┼────────┼───────────────────────┤
-│ veryslow       │        136.191 │ 11.654 MB │    1.355 Mbps │ 97.359 │                91.691 │
-│ slower         │         81.228 │ 12.478 MB │    1.465 Mbps │ 97.408 │                91.729 │
-│ slow           │         40.013 │ 12.376 MB │    1.452 Mbps │ 97.324 │                91.772 │
-│ medium         │         27.944 │ 12.796 MB │    1.508 Mbps │ 97.484 │                92.014 │
-│ fast           │         24.777 │ 13.317 MB │    1.577 Mbps │ 97.451 │                91.787 │
-│ faster         │         18.474 │ 13.164 MB │    1.556 Mbps │ 97.247 │                91.181 │
-│ veryfast       │         13.407 │ 11.717 MB │    1.364 Mbps │ 95.410 │                86.751 │
-│ superfast      │          8.722 │ 16.398 MB │    1.987 Mbps │ 96.817 │                90.920 │
-│ ultrafast      │          5.024 │ 24.643 MB │    3.085 Mbps │ 97.989 │                91.922 │
-└────────────────┴────────────────┴───────────┴───────────────┴────────┴───────────────────────┘
-VMAF values are the mean of the per-frame scores. VMAF (1st Percentile) is the score at or below which
-the worst 1% of frames fall (99% of frames scored at or above it). The best values are in green.
-Video bitrate confidence = high, method = video packet sizes
-Original File: ForBiggerFun.mp4
-Original video codec: h264
-Transcoded with: libx264
-FFmpeg output options: None
-VMAF model: vmaf_v0.6.1.json
-libvmaf n_subsample: 1
-```
-_Command used: `python main.py -i ForBiggerFun.mp4 -e libx264 -p preset -v veryslow slower slow medium fast faster veryfast superfast ultrafast -P`_
-
-### Output folder
-The results are saved in a folder named after the input video (e.g. `ForBiggerFun_mp4`), unless you specify one with `-o`. It contains:
-- `report.html` (and `results.csv` / `results.json` if `--csv` / `--json` are used)
-- A subfolder for each encoder parameter value or combination, containing the transcoded video (unless `--delete-transcodes` is used), `per_frame_metrics.json` (libvmaf's per-frame scores), and `vqm_settings.json` (settings metadata used by `-sl` to decide whether cached scores can be reused).
-- The reference video (and `overview_settings.json` in Overview Mode), if you use the `-t` argument or Overview Mode.
-
-### Graphs
-Here is an example of the interactive Per-Frame VMAF Explorer with two presets overlaid (when `--psnr` / `--ssim` are enabled, metric tabs let you switch between VMAF, PSNR (Y), and SSIM (Y)):
-
-![Per-frame VMAF](example_graphs/Per-frame%20VMAF.png)
-
-Here is an example of the Mean VMAF bar chart (switchable between Mean VMAF, 1st Percentile, Min, and — when enabled — PSNR (Y) and SSIM (Y)):
+### Quality comparison bar chart
+An interactive bar chart comparing each transcode, switchable between Mean VMAF, 1st Percentile, Min VMAF, and — when enabled — PSNR (Y) and SSIM (Y). Hover over a bar for details, or click a bar to toggle it in the Per-Frame Explorer.
 
 ![Mean VMAF bar chart](example_graphs/Mean%20VMAF%20bar%20chart.png)
 
-Here is an example of the Quality vs. Trade-off scatter plot (switchable between File Size and Encode Time, with a dashed Pareto-optimal frontier curve):
+### Quality vs. Trade-off scatter plot
+A scatter plot comparing Mean VMAF against File Size or Encode Time, with a dashed Pareto-optimal frontier curve (upper-left is better) and a marker for the original video's file size. Click a point to toggle it in the Per-Frame Explorer.
 
 ![Quality vs. Trade-off](example_graphs/Quality%20vs%20Trade-off.png)
+
+### Per-Frame Explorer
+An interactive per-frame chart (unselected by default) where you can overlay transcodes on the same axes, hover for per-frame scores and timestamps, drag or scroll to zoom into dips, toggle mean lines, or jump straight to the worst-scoring dip. When `--psnr` or `--ssim` are enabled, metric tabs let you switch between VMAF, PSNR (Y), and SSIM (Y).
+
+![Per-frame VMAF](example_graphs/Per-frame%20VMAF.png)
+
+### Output folder & exports
+Results are saved in a folder named after the input video (e.g. `ForBiggerFun_mp4`), unless you specify one with `-o`. It contains:
+- `report.html` (and machine-readable `results.csv` / `results.json` if you pass `--csv` / `--json`).
+- A subfolder for each encoder parameter value or combination, containing the transcoded video (unless `--delete-transcodes` is used), `per_frame_metrics.json` (libvmaf's per-frame scores), and `vqm_settings.json` (settings metadata used by `-sl` to decide whether cached scores can be reused).
+- **Only if using `-t` or [Overview Mode](#overview-mode):** the shorter reference video (the lossless video that is transcoded with the specified encoder settings and what VMAF, and optionally PSNR and SSIM, is computed against), plus `overview_settings.json` in Overview Mode.
+
+### Notes on metrics & encoding
+- Only VMAF is computed by default for faster `libvmaf` execution (see [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md)). When enabled, PSNR and SSIM are computed from the luma (brightness) channel only, so they are labelled "PSNR (Y)" and "SSIM (Y)". VMAF also only uses the luma channel.
+- Audio is stream-copied by default (`-c:a copy`) so transcode timing and output sizes reflect video encoding rather than audio re-encoding; you can override this via `--output-options` (e.g. `--output-options="-an"` or `--output-options="-c:a aac -b:a 128k"`).
+- The VMAF models were made for SDR video. If the input video is HDR (PQ or HLG), VQM warns that the VMAF scores may not reflect the quality that people see.
 
 ## Requirements
 1. Python **3.10+** installed and in your PATH.
@@ -115,18 +94,12 @@ python main.py -i ForBiggerFun.mp4 -e libx264 libx265 -p crf -v 22 24 26
 
 # Compare quality levels using a hardware encoder
 python main.py -i ForBiggerFun.mp4 -e h264_amf -p quality -v balanced speed quality
+
+# Compare combinations of parameters (Combination Mode)
+python main.py -i ForBiggerFun.mp4 -e libx265 -c "preset slow crf 24,preset medium crf 23"
 ```
 
 When VQM finishes, open `report.html` in the output folder to see the results.
-
-## Overview Mode
-Overview Mode is activated when the `--interval` argument is specified (with `--clip-length` being optional, defaulting to `1`). The benefit of this mode is especially apparent with long videos, such as movies. It creates a shorter overview video by getting `--clip-length`-second long segments every `--interval` seconds from the original video and concatenating them. As the overview video can be much shorter than the original, the process of transcoding and computing the quality metrics is quicker.
-
-Example: `python main.py -i ForBiggerFun.mp4 -p crf -v 17 18 19 --interval 5 --clip-length 2`
-
-In the example above, an overview video is created by concatenating 2-second-long clips (`--clip-length 2`) every 5s (`--interval 5`) from the original video. In this example, a 60-second video is turned into an overview video that is 24 seconds long (12 clips). Transcoding and computing the quality metrics of a video that is 24 seconds long is quicker than doing so with a 60-second video.
-
-_An alternative method of reducing the execution time of this program is by only using the first x seconds of the original video (you can do this with the `-t` argument), but **Overview Mode** provides a better representation of the whole video._
 
 ## Combination Mode
 Instead of comparing the quality achieved with various values of one encoder parameter, Combination Mode allows you to compare the quality achieved with a combination of two or more parameters.
@@ -139,27 +112,24 @@ For example, if you want to compare the quality achieved with:
 
 You would run something like:
 ```bash
-python main.py -i "ForBiggerFun.mp4" -e libx265 -c "preset slow crf 24,preset medium crf 23" -P
+python main.py -i ForBiggerFun.mp4 -e libx265 -c "preset slow crf 24,preset medium crf 23"
 ```
-The table produced (in `report.html` and, with `-P`, in the terminal) will look something like this:
-```
-┏━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ Combination            ┃ Time Taken (s) ┃      Size ┃ Video Bitrate ┃   VMAF ┃ VMAF (1st Percentile) ┃
-┡━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━┩
-│ Original Video         │              - │ 12.917 MB │    1.526 Mbps │      - │                     - │
-├────────────────────────┼────────────────┼───────────┼───────────────┼────────┼───────────────────────┤
-│ -preset slow -crf 24   │        129.134 │  9.783 MB │    1.106 Mbps │ 97.707 │                92.909 │
-│ -preset medium -crf 23 │        105.486 │ 10.023 MB │    1.138 Mbps │ 97.076 │                91.121 │
-└────────────────────────┴────────────────┴───────────┴───────────────┴────────┴───────────────────────┘
-VMAF values are the mean of the per-frame scores. VMAF (1st Percentile) is the score at or below which
-the worst 1% of frames fall (99% of frames scored at or above it). The best values are in green.
-```
-The report will also contain a graph comparing each combination:
+This produces the same interactive `report.html` (table, charts, and Per-Frame Explorer) with each combination listed as its own entry (e.g. `-preset slow -crf 24` and `-preset medium -crf 23`).
 
-![Combination vs VMAF](example_graphs/Combination%20vs%20VMAF.png)
-
-- Combination Mode can be used alongside Overview Mode.
+- Combination Mode can be used alongside [Overview Mode](#overview-mode).
 - You need to decide whether you want to use the regular mode, which compares the quality metrics achieved with various values of **one** particular encoder parameter (using the `-p` and `-v` arguments), OR Combination Mode. You cannot do both.
+
+## Overview Mode
+Overview Mode is activated when the `--interval` argument is specified (with `--clip-length` being optional, defaulting to `1`). The benefit of this mode is especially apparent with long videos, such as movies. It creates a shorter lossless overview video by taking `--clip-length`-second long segments every `--interval` seconds from the input video and concatenating them. This shorter overview video becomes the **reference video** — it is what gets transcoded with the specified encoder settings, and what VMAF (and optionally PSNR and SSIM) is computed against. Because the reference video can be much shorter than the full input video, transcoding and computing quality metrics is much quicker.
+
+Example:
+```bash
+python main.py -i ForBiggerFun.mp4 -p crf -v 17 18 19 --interval 5 --clip-length 2
+```
+
+In the example above, a lossless overview video is created by concatenating 2-second-long clips (`--clip-length 2`) every 5s (`--interval 5`) from the input video, turning a 60-second video into a 24-second reference video (12 clips). That 24-second reference video is then transcoded with each CRF value and used as the reference when computing VMAF (and optionally PSNR and SSIM), which is quicker than doing so with the full 60-second video.
+
+_An alternative method of reducing the execution time of this program is using `-t`, which creates a shorter lossless reference video from only the first x seconds of the input video (and transcodes and computes VMAF, and optionally PSNR and SSIM, against that shorter reference video), but **Overview Mode** provides a better representation of the whole video._
 
 ## Available Arguments
 You can see a list of the available arguments with `python main.py -h`:
@@ -298,7 +268,7 @@ The source of the quoted text, plus additional information about VMAF (such as t
 | --- | --- |
 | `main.py` | Entry point. Validates the arguments, then for each input video: transcodes it with each parameter value/combination, computes the quality metrics and writes the results. |
 | `args.py` | The command line arguments. |
-| `reference_video.py` | Optionally creates a shorter reference video (`-t` or Overview Mode). |
+| `reference_video.py` | Optionally creates a shorter lossless reference video (`-t` or Overview Mode) that is transcoded with the specified encoder settings and what VMAF (and optionally PSNR and SSIM) is computed against. |
 | `ffmpeg_tasks.py` | The FFmpeg commands that transcode the video and run libvmaf. |
 | `metrics.py` | Reads per-frame scores from libvmaf's JSON log and computes summary stats (1st Percentile, harmonic mean). |
 | `video_info.py` | Uses FFprobe to inspect streams, duration, frame rate, resolution, HDR format, frame count, and video bitrate. |
@@ -308,7 +278,7 @@ The source of the quoted text, plus additional information about VMAF (such as t
 | `tests.py` | The unit and end-to-end tests. See [Running the Tests](#running-the-tests). |
 | `vmaf_models/` | Bundled VMAF model files (`vmaf_v0.6.1.json`, `vmaf_v0.6.1neg.json`, `vmaf_4k_v0.6.1.json`). |
 | `benchmarks/` | Micro-benchmark scripts and recorded results (`benchmarks/RESULTS.md`). |
-| `example_graphs/` | Dark mode screenshots of the interactive report charts used in this README. |
+| `example_graphs/` | Dark mode screenshots of the interactive report used in this README. |
 | `example_report/` | Example self-contained `report.html` generated from `ForBiggerFun.mp4`. |
 
 ## Running the Tests
