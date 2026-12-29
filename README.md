@@ -10,8 +10,11 @@ For example, you can use VQM to:
 
 ## Quick Links
 - [What does VQM produce?](#what-does-vqm-produce)
+  - [Output folder & exports](#output-folder--exports)
+  - [Notes on metrics & encoding](#notes-on-metrics--encoding)
 - [Requirements](#requirements)
 - [Usage](#usage)
+  - [Examples](#examples)
 - [Combination Mode](#combination-mode)
 - [Overview Mode](#overview-mode)
 - [Available Arguments](#available-arguments)
@@ -84,7 +87,7 @@ Specify an input video (`-i`), optionally one or more encoders (`-e`, defaults t
 
 If you would like to test VQM without using your own video(s), you can use `ForBiggerFun.mp4`.
 
-Examples:
+### Examples
 ```bash
 # Compare presets using libx264
 python main.py -i ForBiggerFun.mp4 -e libx264 -p preset -v veryfast superfast ultrafast
