@@ -97,6 +97,21 @@ python main.py -i ForBiggerFun.mp4 -e h264_amf -p quality -v balanced speed qual
 
 # Compare combinations of parameters (Combination Mode)
 python main.py -i ForBiggerFun.mp4 -e libx265 -c "preset slow crf 24,preset medium crf 23"
+
+# Benchmark faster using Overview Mode (2-second clips every 5 seconds)
+python main.py -i ForBiggerFun.mp4 -p crf -v 17 18 19 --interval 5 --clip-length 2
+
+# Benchmark faster using only the first 10 seconds of the video (-t)
+python main.py -i ForBiggerFun.mp4 -e libx264 -p preset -v slow medium fast -t 10
+
+# Benchmark multiple videos using a glob pattern
+python main.py -i "videos/*.mp4" -e libx264 -p crf -v 20 22 24 -o results
+
+# Use the VMAF NEG model (recommended for encoder comparisons) and also compute PSNR and SSIM
+python main.py -i ForBiggerFun.mp4 -e libx264 libx265 -p crf -v 22 24 --neg-model --psnr --ssim
+
+# Save disk space by deleting transcoded videos after scoring, and export CSV/JSON
+python main.py -i ForBiggerFun.mp4 -e libx264 -p crf -v 20 22 24 --delete-transcodes --csv --json
 ```
 
 When VQM finishes, open `report.html` in the output folder to see the results.
